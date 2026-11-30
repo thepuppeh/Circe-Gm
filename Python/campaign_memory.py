@@ -5,8 +5,11 @@ import re
 import sqlite3
 import shutil
 import threading
+import hashlib
+import time
+from datetime import date
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from pathlib import Path
 
 CATEGORIES = {"npc": "Characters", "location": "Locations", "faction": "Factions",
@@ -64,11 +67,14 @@ def metadata(kind, aliases=()):
 
 def atomic_write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and not generated(path.read_text(encoding="utf-8")):
-        return  # Never overwrite a manually maintained note.
+    if path.exists():
+        previous = path.read_text(encoding="utf-8")
+        if not generated(previous) or previous == text:
+            return False  # Preserve manual notes and unchanged generated files.
     temp = path.with_suffix(".circe-tmp")
     temp.write_text(text, encoding="utf-8")
     temp.replace(path)
+    return True
 
 
 FACT_SCHEMA = {
@@ -182,6 +188,18 @@ class CampaignMemory:
                 finally:
                     copy.close()
                     original.close()
+        # SQLite's backup API includes committed WAL data. One snapshot per day.
+        if self.db.exists():
+            backup_dir = self.base / "backups"
+            backup_dir.mkdir(exist_ok=True)
+            daily = backup_dir / ("campaign-" + date.today().isoformat() + ".sqlite3")
+            if not daily.exists():
+                tmp = daily.with_suffix(".tmp")
+                with closing(sqlite3.connect(self.db)) as source, closing(sqlite3.connect(tmp)) as target:
+                    source.backup(target)
+                tmp.replace(daily)
+        self._projection = {}
+        self.last_route = {}
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS turns(
@@ -213,6 +231,10 @@ class CampaignMemory:
                     entity_id INTEGER PRIMARY KEY REFERENCES entities(id),
                     hidden_at TEXT DEFAULT CURRENT_TIMESTAMP);
                 CREATE INDEX IF NOT EXISTS turns_campaign ON turns(campaign, id);
+                CREATE INDEX IF NOT EXISTS entities_campaign_updated ON entities(campaign, updated);
+                CREATE INDEX IF NOT EXISTS aliases_label ON aliases(alias);
+                CREATE INDEX IF NOT EXISTS connections_target ON connections(target);
+                CREATE INDEX IF NOT EXISTS turns_campaign_processed ON turns(campaign, processed, id);
             """)
             columns = {r["name"] for r in db.execute("PRAGMA table_info(facts)")}
             if "scope" not in columns:
@@ -247,24 +269,29 @@ class CampaignMemory:
         with self.connect() as db:
             rows = db.execute("SELECT player,gm FROM turns WHERE campaign=? ORDER BY id DESC LIMIT 4", (campaign,)).fetchall()
         if not rows:
-            return fallback or []
+            return [{"player":str(t.get("player",""))[:1200],"gm":str(t.get("gm",""))[:1800]} for t in (fallback or [])[-4:] if isinstance(t,dict)]
         return [{"player": r["player"][:1200], "gm": r["gm"][:1800]} for r in reversed(rows)]
 
-    def entities(self, campaign):
+    def entities(self, campaign, ids=None):
+        if ids is not None and not ids:
+            return []
+        filter_sql = "" if ids is None else " AND e.id IN (" + ",".join("?" for _ in ids) + ")"
+        args = (campaign,) if ids is None else (campaign,*ids)
         with self.connect() as db:
             rows = db.execute("""
                 SELECT e.id,e.name,e.category,e.updated,f.key,f.value,f.scope
                 FROM entities e LEFT JOIN facts f ON f.entity_id=e.id
                 WHERE e.campaign=? AND NOT EXISTS(SELECT 1 FROM hidden_entities h WHERE h.entity_id=e.id)
-                ORDER BY e.updated DESC, f.key
-            """, (campaign,)).fetchall()
-            alias_rows = db.execute("SELECT a.entity_id,a.alias FROM aliases a JOIN entities e ON e.id=a.entity_id WHERE e.campaign=?", (campaign,)).fetchall()
+                """ + filter_sql + " ORDER BY e.updated DESC, f.key", args).fetchall()
+            alias_rows = db.execute("SELECT a.entity_id,a.alias FROM aliases a JOIN entities e ON e.id=a.entity_id WHERE e.campaign=?" + filter_sql, args).fetchall()
             links = db.execute("""
                 SELECT c.source,c.target,c.kind,s.name AS source_name,s.category AS source_category,
                 t.name AS target_name,t.category AS target_category
                 FROM connections c JOIN entities s ON s.id=c.source JOIN entities t ON t.id=c.target
                 WHERE s.campaign=? AND t.campaign=?
-            """, (campaign,campaign)).fetchall()
+                AND NOT EXISTS(SELECT 1 FROM hidden_entities h WHERE h.entity_id=s.id OR h.entity_id=t.id)
+            """ + ("" if ids is None else " AND (s.id IN (" + ",".join("?" for _ in ids) + ") OR t.id IN (" + ",".join("?" for _ in ids) + "))"),
+                (campaign,campaign) if ids is None else (campaign,campaign,*ids,*ids)).fetchall()
         entities = {}
         for row in rows:
             entity = entities.setdefault(row["id"], {"id": row["id"], "name": row["name"], "category": row["category"], "facts": {}, "current": {}, "aliases": [], "connections": []})
@@ -276,9 +303,9 @@ class CampaignMemory:
             if row["entity_id"] in entities:
                 entities[row["entity_id"]]["aliases"].append(row["alias"])
         for row in links:
-            if row["source"] in entities and row["target"] in entities:
+            if row["source"] in entities:
                 entities[row["source"]]["connections"].append({"name": row["target_name"], "category": row["target_category"], "kind": row["kind"]})
-            if row["target"] in entities and row["source"] in entities:
+            if row["target"] in entities:
                 entities[row["target"]]["connections"].append({"name": row["source_name"], "category": row["source_category"], "kind": row["kind"], "incoming": True})
         return list(entities.values())
 
@@ -336,56 +363,76 @@ class CampaignMemory:
                     destination = destination.with_name(destination.stem + f"-{n}.md")
                 shutil.move(str(path), str(destination))
 
-    def notes(self, vault, query, campaign):
-        """Retrieve relevant manually authored Markdown, not generated exports."""
-        scored = []
-        terms = words(query)
-        if not terms:
+    def matching_ids(self, campaign, text, limit=8):
+        """Match complete names/aliases, not arbitrary words inside facts."""
+        if not text.strip():
             return []
-        for path in vault.rglob("*.md"):
-            try:
-                if not path.resolve().is_relative_to(vault.resolve()):
-                    continue
-                rel = path.relative_to(vault)
-                if any(p.startswith(".") for p in rel.parts) or path.stat().st_size > 120000:
-                    continue
-                text = path.read_text(encoding="utf-8")
-                if generated(text):
-                    continue
-                score = 5 * len(words(path.stem) & terms) + len(words(text[:16000]) & terms)
-                if score:
-                    scored.append((score, str(rel), text[:1400]))
-            except (OSError, UnicodeError):
+        # Read only lightweight labels. Facts and relationship data are loaded
+        # only for matched IDs. Literal matching protects against substring hits.
+        with self.connect() as db:
+            rows = db.execute("""
+              SELECT e.id,e.name AS label,e.updated FROM entities e
+              WHERE e.campaign=? AND NOT EXISTS(SELECT 1 FROM hidden_entities h WHERE h.entity_id=e.id)
+              UNION ALL
+              SELECT e.id,a.alias,e.updated FROM aliases a JOIN entities e ON e.id=a.entity_id
+              WHERE e.campaign=? AND NOT EXISTS(SELECT 1 FROM hidden_entities h WHERE h.entity_id=e.id)
+            """,(campaign,campaign)).fetchall()
+        query=" "+re.sub(r"[^\w]+"," ",text.casefold()).strip()+" "
+        hits={}
+        for row in rows:
+            label=re.sub(r"[^\w]+"," ",row["label"].casefold()).strip()
+            if len(label)<2 or " "+label+" " not in query:
                 continue
-        return [{"title": name, "content": text} for _, name, text in sorted(scored, reverse=True)[:2]]
+            score=(len(label),row["updated"])
+            if score>hits.get(row["id"],(-1,-1)):
+                hits[row["id"]]=score
+        return sorted(hits,key=hits.get,reverse=True)[:limit]
 
     def context(self, campaign, player, fallback=None):
-        recent = self.recent(campaign, fallback)
-        query = player + " " + " ".join(t["player"] + " " + t["gm"] for t in recent[-2:])
-        terms = words(query)
-        entities = self.entities(campaign)
-        def score(entity):
-            return (10 * len(words(entity["name"] + " " + " ".join(entity["aliases"])) & terms)
-                    + len(words(" ".join(entity["facts"].values())) & terms))
-        ranked = []
-        for entity in sorted(entities, key=score, reverse=True)[:6]:
-            candidate = dict(entity)
-            candidate["facts"] = prioritized_facts(entity["facts"],16,300)
-            if len(json.dumps(ranked + [candidate])) > 5000:
-                break
+        started=time.perf_counter()
+        recent=self.recent(campaign,fallback)
+        recent_scene=" ".join(t.get("player","")+" "+t.get("gm","") for t in recent[-2:])
+        recall=bool(re.search(r"\b(?:remember|recall|reminisce|miss|think (?:about|back)|history with|last (?:week|month|year)|what happened)\b",player,re.I))
+        direct=self.matching_ids(campaign,player,6)
+        nearby=self.matching_ids(campaign,recent_scene,4)
+        ids=list(dict.fromkeys(direct+nearby))[:6]
+        by_id={e["id"]:e for e in self.entities(campaign,ids)}
+        ranked=[]
+        for eid in ids:
+            if eid not in by_id:
+                continue
+            e=by_id[eid]
+            candidate={"name":e["name"],"category":e["category"],
+                       "aliases":e["aliases"][:6],
+                       "facts":prioritized_facts(e["facts"],12,160),
+                       "connections":e["connections"][:6]}
+            if len(json.dumps(ranked+[candidate],ensure_ascii=False)) > 4800:
+                continue
             ranked.append(candidate)
+        historical=[]
         with self.connect() as db:
-            events = db.execute("SELECT event,private_hook FROM turns WHERE campaign=? AND processed=1 ORDER BY id DESC LIMIT 8", (campaign,)).fetchall()
-        public = {
-            "established_entities": ranked,
-            "recent_events": [r["event"] for r in reversed(events) if r["event"]],
-            "reference_notes": self.notes(self.player, query, campaign)
-        }
-        private = {
-            "gm_notes": self.notes(self.gm, query, campaign),
-            "tentative_future_hooks": [r["private_hook"] for r in events if r["private_hook"]][:3]
-        }
-        return public, private, recent
+            # Search past player-visible event summaries only on explicit
+            # recollection. No unrelated historical events on ordinary actions.
+            if recall:
+                labels=[by_id[eid]["name"] for eid in direct if eid in by_id]
+                labels += [alias for eid in direct if eid in by_id for alias in by_id[eid]["aliases"][:4]]
+                if labels:
+                    # Unicode-safe literal boundary matching via SQLite callback.
+                    patterns=[re.compile(r"(?<!\w)"+re.escape(label)+r"(?!\w)",re.I) for label in labels]
+                    db.create_function("matches_recall",1,lambda text: int(any(p.search(text or "") for p in patterns)))
+                    historical=[r["event"] for r in db.execute(
+                        "SELECT event FROM turns WHERE campaign=? AND processed=1 AND event!='' AND matches_recall(event || ' ' || player || ' ' || gm) ORDER BY id DESC LIMIT 6",(campaign,))]
+                elif re.search(r"\b(?:last (?:week|month|year)|what happened|campaign recap)\b",player,re.I):
+                    historical=[r["event"] for r in db.execute("SELECT event FROM turns WHERE campaign=? AND processed=1 AND event!='' ORDER BY id DESC LIMIT 6",(campaign,))]
+            hooks=[r["private_hook"] for r in db.execute("SELECT private_hook FROM turns WHERE campaign=? AND processed=1 ORDER BY id DESC LIMIT 2",(campaign,)) if r["private_hook"]]
+        public={"established_entities":ranked,"recent_events":[v[:360] for v in reversed(historical)],
+                "retrieval_mode":"recollection" if recall else "current scene",
+                "context_note":"Recently mentioned entities are context, not proof they are present. Only explicit named targets or recent scene references are retrieved."}
+        private={"tentative_future_hooks":hooks}
+        self.last_route[campaign]={"mode":public["retrieval_mode"],"names":[e["name"] for e in ranked],
+                                  "history_events":len(historical),"ms":round((time.perf_counter()-started)*1000,1)}
+        print("Memory route:",self.last_route[campaign],flush=True)
+        return public,private,recent
 
     def archive_hidden_notes(self,campaign):
         with self.connect() as db:
@@ -401,6 +448,21 @@ class CampaignMemory:
                 shutil.move(str(path),str(dest))
 
     def command(self, campaign, text):
+        if re.fullmatch(r"\(\s*memory route\s*\)",text,re.I):
+            return "Last memory route: " + json.dumps(self.last_route.get(campaign,{}),ensure_ascii=False)
+        recall=re.fullmatch(r"\(\s*recall\s+(.+?)\s*\)",text,re.I)
+        if recall:
+            target=recall[1]
+            public,_,_=self.context(campaign,"recall "+target)
+            direct_ids=set(self.matching_ids(campaign,target,6))
+            direct_names={e["name"] for e in self.entities(campaign,list(direct_ids))}
+            lines=["Recall: "+target]
+            for entity in public["established_entities"]:
+                if entity["name"] not in direct_names:
+                    continue
+                lines.append(entity["name"]+": "+ "; ".join(k.replace("_"," ")+": "+v for k,v in entity["facts"].items()))
+            lines.extend("- "+event for event in public["recent_events"])
+            return "\n".join(lines) if len(lines)>1 else "No matching established memory for "+target+"."
         hidden = re.fullmatch(r"\(\s*(hide|restore)\s+npc\s+(.+?)(?:\s+from\s+([\w-]+))?\s*\)",text,re.I)
         if hidden:
             verb,name,world=hidden.groups()
@@ -483,10 +545,9 @@ class CampaignMemory:
             with self.connect() as db:
                 preceding = db.execute("SELECT player,gm FROM turns WHERE campaign=? AND id<? ORDER BY id DESC LIMIT 3", (campaign,turn_id)).fetchall()
             query = turn["player"] + " " + turn["gm"] + " " + " ".join(r["gm"] for r in preceding)
-            terms = words(query)
-            known = self.entities(campaign)
-            known.sort(key=lambda e: 10 * len(words(e["name"]+" "+" ".join(e["aliases"])) & terms) + len(words(" ".join(e["facts"].values())) & terms), reverse=True)
-            compact = [{"name": e["name"], "category": e["category"], "aliases": e["aliases"], "facts": prioritized_facts(e["facts"],12,160)} for e in known[:6]]
+            ids=self.matching_ids(campaign,query,6)
+            known=self.entities(campaign,ids)
+            compact = [{"name": e["name"], "category": e["category"], "aliases": e["aliases"], "facts": prioritized_facts(e["facts"],12,160)} for e in known]
             result = extractor(EXTRACT_PROMPT, json.dumps({"player": turn["player"], "gm": turn["gm"], "preceding_scene": [{"player":r["player"][:800],"gm":r["gm"][:1000]} for r in reversed(preceding)], "known_entities": compact}, ensure_ascii=False), FACT_SCHEMA)
             if not isinstance(result, dict) or not isinstance(result.get("entities"), list):
                 raise ValueError("Invalid memory extraction")
@@ -583,7 +644,11 @@ class CampaignMemory:
         except Exception as error:
             print(f"Memory indexing failed for turn {turn_id}; transcript saved: {error}", flush=True)
 
-    def export(self, campaign):
+    def export(self, campaign, force_art=False):
+        with self.lock:
+            self._export_locked(campaign, force_art)
+
+    def _export_locked(self, campaign, force_art=False):
         # Public notes are generated exclusively from public transcripts and facts.
         # Private hooks are never passed to the player export.
         folder = safe_name(campaign)
@@ -591,29 +656,28 @@ class CampaignMemory:
         targets = {(e["category"], e["name"]): f"{CATEGORIES[e['category']]}/{folder}/{safe_name(e['name'])}" for e in entities}
         index_path = f"Hyperlinked campaign index/{folder}/Campaign Index"
         journal_path = f"Session journal/{folder}/Session Journal"
-        # Link replacement only on original text, preventing nested links for overlapping names.
-        def link_text(text, exclude=None):
-            raw = []
-            for e in entities:
-                if e["name"] == exclude:
-                    continue
-                target = targets[(e["category"],e["name"])]
-                raw.extend((name,target,e["name"]) for name in [e["name"]]+e["aliases"] if len(name)>=3)
-            by_label = {}
-            for name,path,canonical in raw:
-                by_label.setdefault(name.casefold(),[]).append((name,path,canonical))
-            candidates = [items[0] for items in by_label.values() if len({item[1] for item in items}) == 1]
-            candidates.sort(key=lambda x: -len(x[0]))
-            if not candidates:
+        # Compile the name-to-link map once, instead of once for every fact.
+        raw=[]
+        for e in entities:
+            target=targets[(e["category"],e["name"])]
+            raw.extend((name,target,e["name"]) for name in [e["name"]]+e["aliases"] if len(name)>=3)
+        by_label={}
+        for name,path,canonical in raw:
+            by_label.setdefault(name.casefold(),[]).append((name,path,canonical))
+        candidates=[items[0] for items in by_label.values() if len({item[1] for item in items})==1]
+        candidates.sort(key=lambda x:-len(x[0]))
+        lookup={name.casefold():(name,path,canonical) for name,path,canonical in candidates}
+        regex=re.compile(r"(?<!\w)(?:"+"|".join(re.escape(name) for name,_,_ in candidates)+r")(?!\w)",re.I) if candidates else None
+        link_signature=hashlib.sha256(json.dumps(sorted(raw),ensure_ascii=False).encode()).hexdigest()
+        def link_text(text,exclude=None):
+            if not regex:
                 return md(text)
-            lookup = {name.casefold(): (name, path, canonical) for name, path, canonical in candidates}
-            regex = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(name) for name, _, _ in candidates) + r")(?!\w)", re.I)
-            parts, start = [], 0
+            parts,start=[],0
             for hit in regex.finditer(str(text)):
                 parts.append(md(str(text)[start:hit.start()]))
-                name, path, canonical = lookup[hit.group().casefold()]
-                parts.append("[[" + self.link_prefix + path + "|" + safe_name(canonical) + "]]")
-                start = hit.end()
+                _,path,canonical=lookup[hit.group().casefold()]
+                parts.append(md(hit.group()) if canonical==exclude else "[["+self.link_prefix+path+"|"+safe_name(canonical)+"]]")
+                start=hit.end()
             parts.append(md(str(text)[start:]))
             return "".join(parts)
         with self.lock:
@@ -629,6 +693,11 @@ class CampaignMemory:
                     name = entity["name"]
                     rel = targets[(category, name)]
                     index.append("- [[" + self.link_prefix + rel + "|" + safe_name(name) + "]]")
+                    note_path=self.player/(rel+".md")
+                    signature=hashlib.sha256(json.dumps([entity,link_signature],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+                    cache_key=(campaign,entity["id"])
+                    if not force_art and self._projection.get(cache_key)==signature and note_path.is_file():
+                        continue
                     lines = [metadata(category,entity["aliases"]).rstrip(), "**" + CATEGORIES[category] + "**", ""]
                     if entity["aliases"]:
                         lines.append("**Also known as:** " + ", ".join(md(a) for a in entity["aliases"]))
@@ -662,7 +731,8 @@ class CampaignMemory:
                                 lines.append("- **" + label + ":** [[" + self.link_prefix + target + "|" + safe_name(reln["name"]) + "]]")
                         lines.append("")
                     lines.extend(["", "[[" + self.link_prefix + index_path + "|Campaign Index]]"])
-                    atomic_write(self.player / (rel + ".md"), "\n".join(lines) + "\n")
+                    atomic_write(note_path, "\n".join(lines) + "\n")
+                    self._projection[cache_key]=signature
                 index.append("")
             with self.connect() as db:
                 events = db.execute("SELECT id,event FROM turns WHERE campaign=? AND event!='' ORDER BY id", (campaign,)).fetchall()

@@ -249,7 +249,7 @@ def refresh_character_note(memory,campaign):
     # will be linked when the character name is established.
     if hasattr(memory,"export"):
         try:
-            memory.export(campaign)
+            memory.export(campaign, force_art=True)
         except (OSError,ValueError) as error:
             print("Portrait note refresh deferred:",error,flush=True)
 

@@ -1,0 +1,32 @@
+CIRCE v10.0.0 — first memory foundation update
+
+1. Close the Circe bridge. Keep Ollama and ComfyUI running.
+2. In the release ZIP, copy ONLY the three .py files from Update/ into:
+   C:/CirceTest
+   Replace existing files. Leave the existing lore_library.py, Start-Circe.bat,
+   databases, PDF collection, settings, images and Obsidian vault intact.
+3. Double-click Start-Circe.bat. Refresh Foundry.
+4. Check http://127.0.0.1:38765/health for version 10.0.0.
+
+Test commands:
+   (memory status)
+   (memory route)     last route, retrieved names, history count and timing
+   (recall Lyra)      known facts and matching historical event summaries
+   (render status)
+   I look around      recent scene context, no historical event search
+   I miss Steve       past events if that NPC exists in your campaign
+
+Obsidian notes are now output only. Manually written notes remain untouched
+but are no longer automatically read into the AI's context. Official PDF
+search remains available separately. Old portraits and databases remain.
+
+A daily database snapshot is created on bridge startup if an existing
+database is present. Backups are retained in backups/.
+
+The private source bundle contains a local Git history, no user campaign
+data. Optional: install Git and run git clone circe-source.bundle CirceSource
+from a separate development directory. Do not copy the repository into the
+active game folder. No GitHub publication has been performed.
+
+This implements the first foundation stage, not the entire v10 roadmap.
+Tests are synthetic; check your actual local Foundry/Ollama/ComfyUI system.
