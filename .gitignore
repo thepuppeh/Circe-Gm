@@ -17,3 +17,64 @@ PDFs/
 *.jpeg
 *.webp
 .venv/
+
+# Python tooling and local environments
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+*.egg-info/
+venv/
+.env.*
+!.env.example
+.envrc
+*.local.json
+
+# Campaign data and local exports
+*.sqlite
+*.sqlite-*
+*.db3
+*.db3-*
+*.mdb
+/Circe Obsidian/
+/Player/
+/GM/
+vault/
+generated/
+outputs/
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.avif
+
+# Model weights, downloads, and release archives
+models/
+checkpoints/
+loras/
+*.gguf
+*.ckpt
+*.pt
+*.pth
+*.onnx
+*.bin
+*.npz
+*.exe
+*.zip
+*.7z
+*.bundle
+
+# Credentials
+secrets/
+credentials/
+secrets.*
+credentials.*
+*.key
+*.pem
+*.pfx
+*.p12

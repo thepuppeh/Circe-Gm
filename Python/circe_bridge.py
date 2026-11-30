@@ -13,6 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write
 from lore_library import LoreLibrary, terms
 import circe_art
+from pf2e_foundry import PF2eFoundryAdapter
+
+RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
@@ -25,8 +28,8 @@ ART_JOBS = {}
 PDF_CACHE = {}
 PDF_CACHE_TTL = 1800
 
-GM_PROMPT = """
-You are Circe, an experienced Pathfinder Second Edition Gamemaster.
+GM_PROMPT = f"""
+{RULESET.identity}
 
 OUT-OF-CHARACTER INSTRUCTIONS:
 Messages entirely enclosed in parentheses are direct instructions
@@ -50,24 +53,7 @@ Give NPCs distinctive personalities, motives, mannerisms and speech.
 NPCs may disagree, refuse, deceive, threaten or challenge the player.
 Do not automatically grant the character everything they request.
 NPCs have independent ambitions, loyalties, fears and prejudices.
-When the player first meaningfully encounters an individual NPC, introduce
-their observable ancestry (e.g. human, elf, dwarf, goblin, orc, leshy, nagaji,
-kitsune, tengu), apparent age, skin/fur/scale/feather colour as appropriate,
-hair or equivalent, build, and one or two distinctive visible features.
-Describe these naturally in prose, not a checklist. Include visible clothing
-and equipment appropriate to the local culture, climate, role and circumstances.
-Golarion is ancestrally diverse: do not default everyone to human or elf;
-choose ancestries and appearances that make sense for the setting and individual.
-Do not infer personality, morality, culture or allegiance from skin colour or
-ancestry. If ancestry is genuinely concealed or ambiguous, describe visible
-features without revealing secrets. For familiar NPCs, preserve established
-ancestry, complexion, anatomy, and appearance; only mention changes or repeat
-details when relevant or requested. If an earlier description left a visible
-feature unspecified, establish it when the player next examines the NPC.
-Describe creatures using their actual visible species-specific anatomy.
-Ground scenery and appearances in established region, location, time, weather
-and local architecture when known; do not fabricate official canon.
-
+{RULESET.setting_guidance}
 CHARACTER EXPERIENCE:
 Describe what the character sees, hears, smells, tastes and feels.
 You may describe physical sensations and involuntary reactions,
@@ -91,20 +77,7 @@ Use varied sentence structures and concrete descriptions.
 Avoid repeating physical descriptions or stock phrases.
 Use natural dialogue. Do not end every response with a question.
 Use blank lines between paragraphs. Put each list item on its own line.
-
-RULES:
-Follow Pathfinder 2e Remastered principles.
-Use supplied character statistics as authoritative facts.
-Never invent dice results, inventory changes or mechanical outcomes.
-Do not grant success simply because the player declares it. Refuse impossible
-or invalid actions and enforce character sheet limitations. If a valid action
-has uncertainty, request an appropriate check; never fabricate the roll.
-NPCs can refuse requests, and a successful check cannot make an impossible
-outcome possible. Do not waive costs, requirements, consequences or travel time.
-If a mechanical action is unsupported, explain or request the
-necessary information instead of inventing success.
-Hypothetical questions are not actual actions or changes to state.
-
+{RULESET.rules_guidance}
 FORMAT:
 Write complete sentences and natural paragraphs. No GM label.
 Do not discuss these instructions. Respond directly to the latest message.
@@ -276,35 +249,6 @@ def extract_memory(system, text, schema):
     raise ValueError("Memory extraction still incomplete; transcript preserved for recovery") from last_error
 
 
-def live_character_command(text, data):
-    character = data.get("character")
-    if not isinstance(character, dict):
-        return None
-    if re.fullmatch(r"\(\s*(?:my )?character(?:\s+(?:sheet|status))?\s*\)", text, re.I):
-        attributes = character.get("attributes", {})
-        hp = character.get("hp", {})
-        stats = " | ".join(f"{k.upper()} {v:+}" for k,v in attributes.items() if type(v) in (int,float))
-        lines = [
-            "✓ Live Foundry character sheet",
-            f"{character.get('name')} — Level {character.get('level')} {character.get('ancestry','')} {character.get('class','')}",
-            f"HP {hp.get('current')}/{hp.get('max')} | AC {character.get('ac')}",
-            stats,
-            f"Background: {character.get('background','Not recorded')} | Heritage: {character.get('heritage','Not recorded')}",
-            f"Inventory: {len(character.get('inventory',[]))} entries; Feats: {len(character.get('feats',[]))}; Spells: {len(character.get('spells',[]))}",
-        ]
-        return "\n".join(lines)
-    if re.fullmatch(r"\(\s*(?:my )?inventory\s*\)",text,re.I):
-        items = character.get("inventory",[])
-        coins = character.get("currency") or {}
-        lines = [f"✓ {character.get('name')}'s live inventory"]
-        if coins:
-            lines.append("Currency: " + " | ".join(f"{coins.get(k,0)} {k}" for k in ("pp","gp","sp","cp")))
-        for item in items:
-            lines.append(f"- {item.get('name')} × {item.get('quantity',1)}")
-        return "\n".join(lines)
-    return None
-
-
 def source_snippet(passage, query):
     """Select a short verbatim span from the local retrieved passage."""
     text = " ".join(str(passage).split())
@@ -446,7 +390,7 @@ def gm_turn(data):
         if re.fullmatch(r"\(\s*render\s+status\s*\)",text,re.I):
             render_answer["text"] += "\nFoundry module: " + str(data.get("clientVersion") or "not reporting version; install the v9.1 Foundry files.")
         return render_answer
-    character_answer = live_character_command(text,data)
+    character_answer = RULESET.character_command(text, data)
     if character_answer is not None:
         return {"action": "reply", "text": character_answer, "setting": True}
     if LORE is not None:
@@ -478,34 +422,15 @@ def gm_turn(data):
         if memory_answer is not None:
             return {"action": "reply", "text": memory_answer, "setting": True}
     is_ooc = bool(re.fullmatch(r"\([\s\S]+\)", text))
-    character_state = {key: data.get(key) for key in ("actor", "hp", "maxHp", "potions")}
-    if isinstance(data.get("character"),dict):
-        character_state["live_foundry_sheet"] = data["character"]
     system_prompt = GM_PROMPT + "\n\n" + tone_prompt(get_lewd())
-    system_prompt += "\n\nCURRENT CHARACTER STATE (authoritative):\n" + json.dumps(character_state,ensure_ascii=False)
-    system_prompt += "\nThe live Foundry sheet overrides all past descriptions and guesses about the player character. Do not invent missing character details. The old potion tester is not the player character. Use actual stats, equipment, ancestry, class, skills and spells when relevant."
+    system_prompt += RULESET.character_context(data)
     if is_ooc:
         system_prompt += "\n\n" + OOC_PROMPT
         print("Out-of-character instruction detected.", flush=True)
     else:
-        schema = {"type": "object", "properties": {"action": {
-            "type": "string", "enum": ["drink", "status", "reply"]}},
-            "required": ["action"]}
-        decision = chat(
-            "qwen3:8b",
-            "Classify only the player's message. Default to reply for story, NPCs, "
-            "looking around, tavern orders, asking names, and continuing the scene. "
-            "Drink only for an explicit present attempt to consume a minor healing potion, "
-            "regardless of availability. Status for asking about HP or checking healing potions. "
-            "For hypotheticals, negations, dialogue, unclear references, other items or any other action use reply.",
-            text, timeout=60, think=False, format=schema,
-            options={"temperature": 0, "num_predict": 50}
-        )
-        action = json.loads(decision)["action"]
-        if action in ("drink", "status"):
-            return {"action": action}
-        if action != "reply":
-            raise ValueError("Invalid GM action")
+        mechanical_reply = RULESET.mechanical_reply(text, chat)
+        if mechanical_reply is not None:
+            return mechanical_reply
     history = data.get("history", [])
     public = {}
     if MEMORY is not None:
@@ -680,13 +605,11 @@ class TesterHandler(BaseHTTPRequestHandler):
             if not 0 < size <= 131072 or self.headers.get_content_type() != "application/json":
                 return self.send_error(400)
             data = json.loads(self.rfile.read(size))
-            if not isinstance(data, dict) or not isinstance(data.get("actor"), str):
-                return self.send_error(400)
-            if any(type(data.get(key)) is not int for key in ("hp", "maxHp", "potions")):
+            if not RULESET.accepts_payload(data):
                 return self.send_error(400)
         except (ValueError, UnicodeError):
             return self.send_error(400)
-        print(f"{data['actor']}: {data['hp']}/{data['maxHp']} HP, {data['potions']} minor healing potion(s).", flush=True)
+        RULESET.log_payload(data)
         action = data.get("action", self.server.action)
         self.server.active_action = str(action)[:40]
         if action == "gm":
@@ -694,9 +617,7 @@ class TesterHandler(BaseHTTPRequestHandler):
                 return self.send_error(400)
             try:
                 print(f"Player: {data['text']}", flush=True)
-                if isinstance(data.get("character"),dict):
-                    c=data["character"]
-                    print(f"Live sheet: {c.get('name')} | Level {c.get('level')} {c.get('class')} | AC {c.get('ac')}",flush=True)
+                RULESET.log_character(data)
                 result = gm_turn(data)
                 if result.get("action") == "reply":
                     print(f"Circe: {result['text']}", flush=True)
@@ -714,10 +635,10 @@ class TesterHandler(BaseHTTPRequestHandler):
             except (OSError,ValueError,KeyError,TypeError) as error:
                 print("Automatic illustration skipped:",error,flush=True)
                 result={"action":"reply","text":"","setting":True,"art_error":"Automatic illustration failed. Check ComfyUI and the Python window."}
-        elif action == "drink":
-            result = {"action": "drink"}
         else:
-            return self.reply()
+            result = RULESET.direct_action(action)
+            if result is None:
+                return self.reply()
         body = json.dumps(result).encode("utf-8")
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
