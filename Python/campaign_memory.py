@@ -11,16 +11,24 @@ from datetime import date
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
 from pathlib import Path
-from memory_retrieval import EventSearch, LocalEmbeddings, budget, event_terms, fit, size
+from memory_evidence import (
+    Evidence, SCHEMA as EVIDENCE_SCHEMA, NEGATED, PAST, classify_span, contains, evidence_span,
+    interacted, save_conflict, save_evidence, validate_fact,
+)
+from memory_retrieval import EventSearch, LocalEmbeddings, budget, event_terms, fit, history_topics, size
 
 CATEGORIES = {"npc": "Characters", "location": "Locations", "faction": "Factions",
               "quest": "Quests", "lore": "Lore", "event": "Session journal"}
-MUTABLE = {"location", "current_location", "status", "disposition", "relationship", "progress", "occupation", "allegiance", "mood", "clothing", "condition", "attitude", "activity", "current_activity", "reputation", "weather", "time_of_day", "lighting", "outfit", "armor", "scars"}
+MUTABLE = {"location", "current_location", "workplace", "status", "disposition", "relationship",
+           "progress", "occupation", "profession", "allegiance", "mood", "clothing", "condition",
+           "health", "health_status", "current_health", "injury", "injuries", "intention", "intentions",
+           "current_intention", "current_intentions", "current_goal", "current_goals", "attitude",
+           "activity", "current_activity", "reputation", "weather", "time_of_day", "lighting", "outfit", "armor"}
 IDENTITY = {"hair", "hair_color", "eyes", "eye_color", "build", "appearance",
             "ancestry", "species", "heritage", "height", "face", "skin_color",
             "skin", "complexion", "fur_color", "scale_color", "feather_color",
             "markings", "distinguishing_features", "ears", "horns", "tail", "wings",
-            "age", "gender", "physical_description", "personality", "background", "birthplace"}
+            "age", "gender", "physical_description", "personality", "background", "birthplace", "scars"}
 VISUAL_PRIORITY = ("ancestry", "species", "heritage", "skin_color", "complexion",
                    "fur_color", "scale_color", "feather_color", "appearance",
                    "hair", "eyes", "build", "distinguishing_features",
@@ -28,19 +36,45 @@ VISUAL_PRIORITY = ("ancestry", "species", "heritage", "skin_color", "complexion"
 KEY_ALIASES = {"race": "ancestry", "skin_colour": "skin_color", "skin_tone": "skin_color",
                "fur_colour": "fur_color", "scale_colour": "scale_color",
                "feather_colour": "feather_color", "hair_colour": "hair_color",
-               "eye_colour": "eye_color"}
+               "eye_colour": "eye_color", "profession": "occupation", "current_health": "health",
+               "health_status": "health", "current_intention": "intentions", "intention": "intentions",
+               "current_intentions": "intentions", "current_relationship": "relationship"}
+
+
+def fact_scope(key, requested):
+    normalized = KEY_ALIASES.get(key, key)
+    if normalized in IDENTITY or normalized in {"name", "full_name", "pronouns", "identity"}:
+        return "stable"
+    return "current" if normalized in MUTABLE or requested == "current" else "stable"
 
 def prioritized_facts(facts, count, length):
     priority = {key:i for i,key in enumerate(VISUAL_PRIORITY)}
     return {k:v[:length] for k,v in sorted(facts.items(),key=lambda item:priority.get(item[0],len(priority)))[:count]}
 RELATION_TYPES = {"located_at", "works_at", "lives_at", "member_of", "owns", "knows", "friend_of", "family_of", "ally_of", "rival_of", "enemy_of", "related_to", "part_of", "quest_at", "serves", "reports_to"}
 CURRENT_RELATIONS = {"located_at", "works_at", "lives_at", "member_of"}
+RELATION_EVIDENCE = {
+    "located_at": r"at|in|inside|arriv\w+|stand\w+|wait\w+",
+    "works_at": r"works?|worked|employ\w+|on duty",
+    "lives_at": r"lives?|resides?|home",
+    "member_of": r"member|joined|belongs?",
+    "owns": r"owns?|owned|belongs?",
+    "knows": r"knows?|met|recogniz\w+",
+    "friend_of": r"friend\w*", "family_of": r"family|parent|sister|brother|daughter|son|spouse",
+    "ally_of": r"all(?:y|ies|ied)|aligned", "rival_of": r"rivals?|competes?",
+    "enemy_of": r"enem(?:y|ies)|hostile", "related_to": r"related|relation",
+    "part_of": r"part|contains?", "quest_at": r"quest|mission|assignment",
+    "serves": r"serves?|served|service", "reports_to": r"reports?|reported|commands?",
+}
 STOP = set("the a and or to of in on i me my it is am are was were you your this that with at for what who how can do as from about just have would could describe again".split())
 SEAFARING_TERMS = {"nautical", "maritime", "seafaring", "sailing", "sailor", "seaman", "deckhand", "boatswain"}
 
 
 def words(value):
     return {w for w in re.findall(r"[^\W_]+", str(value).casefold()) if len(w) > 2 and w not in STOP}
+
+
+def connection_language(kind, quote):
+    return bool(re.search(r"\b(?:" + RELATION_EVIDENCE[kind] + r")\b", quote, re.I))
 
 
 def label_pattern(label):
@@ -50,6 +84,9 @@ def label_pattern(label):
 def naming_evidence(name, alias, visible, prior):
     """Only join labels when the scene supplies a naming bridge."""
     visible = visible.replace("**", "").replace("__", "")
+    where_named = evidence_span(visible, name)
+    if not where_named or classify_span(where_named[1], where_named[2]) in {"rumour", "assumption"}:
+        return False
     full, short = label_pattern(name), label_pattern(alias)
     if re.search(full + r"\s*[,]?\s*(?:also known as|goes by|is called)\s+" + short, visible, re.I):
         return True
@@ -111,13 +148,19 @@ def verified_claims(result, narration):
         for claim in claims[:3]:
             if not isinstance(claim, dict):
                 continue
-            speaker, quote = plain(claim.get("speaker"), 90), plain(claim.get("quote"), 150).strip(' "“”')
+            speaker, quote = plain(claim.get("speaker"), 90), plain(claim.get("quote"), 400).strip(' "“”')
             if not speaker or len(quote) < 6:
                 continue
-            name, words = label_pattern(speaker), re.escape(quote)
+            name = label_pattern(speaker)
             verb = (r"(?:says|said|claims?|claimed|reports?|reported|tells?|told|replies|replied|"
                     r"explains?|explained|recalls?|recalled|whispers?|whispered|murmurs?|murmured)")
             attribution = r"\s+(?:(?:then|quietly|softly|finally)\s+)?" + verb + r"\b"
+            whole = re.match(name + attribution + r"(?:\s+(?:to you|you that|you|that))?\s*[:,]?\s*(.+)", quote, re.I)
+            if whole and evidence_span(narration, quote):
+                quote = whole[1].strip(' "“”')
+            if len(quote) > 400:
+                continue
+            words = re.escape(quote)
             forward = name + attribution + r"(?:\s+(?:to you|you|that|you that))?\s*[:,]?\s*[\"“]?" + words
             quoted = r"[\"“]" + words + r"[,!?\.]?[\"”]\s*,?\s*"
             backward = quoted + "(?:" + name + attribution + "|" + verb + r"\s+" + name + ")"
@@ -127,27 +170,50 @@ def verified_claims(result, narration):
     return list(dict.fromkeys(verified))
 
 
-def public_event(result, narration, claims):
-    """Keep witnessed outcomes separate from quoted or reported testimony."""
+
+EVENT_LABELS = {"npc_claim": "NPC claim", "rumour": "Rumour", "assumption": "Assumption"}
+EVENT_BOUNDARY = r"(?=(?:NPC claim[ :(]|Witnessed:|Rumour[ :(]|Assumption[ :(]|Earlier (?:observation|correction):))"
+
+
+def public_event(result, gm, player, spoken_turn):
+    """Keep the original source spans and derive the searchable public summary."""
+    entries = []
     event = plain(result.get("event"), 340)
-    confirmation = plain(result.get("event_evidence"), 260)
-    lines = [f'NPC claim ({speaker}): “{quote}”' for speaker, quote in claims]
-    if event:
-        speech = r"[\"“”]|\b(?:says|said|claim(?:s|ed)?|tells?|told|report(?:s|ed)?)\b"
-        non_dialogue = re.sub(r'''"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']+'(?!\w)''', " ", narration)
-        spoken = any(re.search(label_pattern(confirmation), quote, re.I) for _, quote in claims) if confirmation else False
-        witnessed = bool(confirmation and confirmation in non_dialogue and not spoken
-                         and not re.search(speech, confirmation, re.I) and not re.search(speech, event, re.I)
-                         and set(event_terms(confirmation)).intersection(event_terms(event)))
-        repeated_claim = any(len(set(event_terms(quote)) & set(event_terms(event))) >=
-                             max(1, len(set(event_terms(quote))) - 1) for _, quote in claims)
-        if witnessed or not lines or (not repeated_claim and not re.search(speech, event, re.I)):
-            lines.insert(0, ("Witnessed: " if witnessed else "") + event)
-    included = []
-    for line in dict.fromkeys(lines):
-        if len(" ".join([*included, line])) <= 600:
-            included.append(line)
-    return " ".join(included)
+    confirmation = plain(result.get("event_evidence") or event, 260)
+    span = evidence_span(gm, confirmation)
+    if spoken_turn and event and span and classify_span(span[1], span[2]) == "observed" and (
+        set(event_terms(span[0])).intersection(event_terms(event))
+    ):
+        entries.append(Evidence("event", "gm", span[0]))
+    for speaker, quote in verified_claims(result, gm):
+        span = evidence_span(gm, quote)
+        if span:
+            kind = classify_span(span[1], span[2])
+            entries.append(Evidence(kind if kind in {"rumour", "assumption"} else "npc_claim", "gm", span[0], speaker))
+    for field, kind in (("rumours", "rumour"), ("assumptions", "assumption")):
+        items = result.get(field)
+        if not isinstance(items, list):
+            continue
+        for item in items[:3]:
+            if not isinstance(item, dict):
+                continue
+            sources = [("player", player), ("gm", gm)]
+            for role, text in sources:
+                span = evidence_span(text, item.get("quote"))
+                if span and classify_span(span[1], span[2]) == kind:
+                    entries.append(Evidence(kind, role, span[0]))
+                    break
+    entries = list(dict.fromkeys(entries))
+    rendered = []
+    for entry in entries:
+        if entry.kind == "event":
+            line = "Witnessed: " + entry.quote
+        else:
+            label = EVENT_LABELS[entry.kind] + (f" ({entry.speaker})" if entry.speaker else "")
+            line = f'{label}: “{entry.quote}”'
+        if len(" ".join([*rendered, line])) <= 600:
+            rendered.append(line)
+    return " ".join(rendered), entries
 
 
 def render_recollection(public, topic=""):
@@ -163,8 +229,8 @@ def render_recollection(public, topic=""):
             details = [f"{key.replace('_', ' ')}: {value}" for key, value in facts[:4]]
             lines.append(f"- Campaign record for {entity['name']}: " + ". ".join(details))
     for event in public["recent_events"][:4]:
-        for part in re.split(r" (?=(?:NPC claim \(|Witnessed: ))", event):
-            if not part.startswith(("Witnessed:", "NPC claim (")):
+        for part in re.split(r" " + EVENT_BOUNDARY, event):
+            if not re.match(EVENT_BOUNDARY, part):
                 claimed = re.search(r"\b(?:claimed|said|reported|told)\b", part, re.I)
                 part = ("Recorded report: " if claimed else "Recorded summary: ") + part
             lines.append("- " + part)
@@ -212,13 +278,17 @@ FACT_SCHEMA = {
                         "type": "object", "properties": {
                             "kind": {"type": "string", "enum": sorted(RELATION_TYPES)},
                             "name": {"type": "string"},
-                            "category": {"type": "string", "enum": list(CATEGORIES)}
-                        }, "required": ["kind", "name", "category"]
+                            "category": {"type": "string", "enum": list(CATEGORIES)},
+                            "evidence": {"type": "string"}
+                        }, "required": ["kind", "name", "category", "evidence"]
                     }},
                     "facts": {"type": "array", "items": {
                         "type": "object", "properties": {
-                            "key": {"type": "string"}, "value": {"type": "string"}, "scope": {"type": "string", "enum": ["stable", "current"]}
-                        }, "required": ["key", "value", "scope"]
+                            "key": {"type": "string"}, "value": {"type": "string"},
+                            "scope": {"type": "string", "enum": ["stable", "current"]},
+                            "kind": {"type": "string", "enum": ["observed", "npc_claim", "rumour", "assumption"]},
+                            "evidence": {"type": "string"}
+                        }, "required": ["key", "value", "scope", "kind", "evidence"]
                     }}
                 }, "required": ["name", "category", "importance", "relevance", "evidence", "aliases", "connections", "facts"]
             }
@@ -228,6 +298,12 @@ FACT_SCHEMA = {
         "claims": {"type": "array", "items": {"type": "object", "properties": {
             "speaker": {"type": "string"}, "quote": {"type": "string"}
         }, "required": ["speaker", "quote"]}},
+        "rumours": {"type": "array", "items": {"type": "object", "properties": {
+            "quote": {"type": "string"}
+        }, "required": ["quote"]}},
+        "assumptions": {"type": "array", "items": {"type": "object", "properties": {
+            "quote": {"type": "string"}
+        }, "required": ["quote"]}},
         "private_hook": {"type": "string"}
     },
     "required": ["entities", "event", "private_hook"]
@@ -247,9 +323,9 @@ identity, use the real name and include the old name(s) in aliases.
 Never merge people just because they share an occupation, description,
 or location. An alias must be based on evidence, not speculation.
 Limit extraction to the most important 4 entities per exchange; keep fact values concise.
-Create a NEW NPC record ONLY when the player directly addresses, approaches,
-interacts with or explicitly requests information about that particular NPC, or
-the NPC is directly involved in a concrete quest or significant event.
+Create a NEW NPC record ONLY when that NPC and the player or party directly
+interact in the current exchange, including a concrete quest interaction.
+An OOC question, a rumour, or an NPC discussed by someone else is not contact.
 Being named, visible, described, mentioned, or part of a crowd is NOT sufficient.
 Never index the narrator Circe or the player's own character Morgana as an NPC.
 For each NPC set relevance to direct, plot, requested, or background.
@@ -260,11 +336,18 @@ If someone introduces their name in direct dialogue, include the prior establish
 label as an alias when the preceding scene confirms it (e.g. Girl becomes Lyra).
 Do not create separate location records for ordinary unnamed rooms unless
 significant. For known entities, refer to the existing canonical record.
-Include direct connections only when established: works_at, located_at,
+Include direct connections only when established. Supply a verbatim evidence
+span that names both endpoints and proves the relationship: works_at, located_at,
 friend_of, enemy_of, member_of, part_of, etc. Connect named NPCs to named
 locations when their role or presence is established.
-Set scope stable for identity, enduring traits, or lore. Set current for
-mood, clothing, current location, relationship, quest progress or status.
+Set scope stable for identity, ancestry, appearance, background or lore.
+Set scope current for location, employment, health, relationships, current
+intentions, clothing, mood, progress or status. Past employment is background.
+For each fact give a short literal value copied from the exchange, its kind
+(observed, npc_claim, rumour, assumption), and an exact evidence span naming
+the subject and containing the value. Do not mix other speakers' facts.
+If the source gives a different value for a known fact, include the differing
+value and verbatim evidence. The database decides whether the value changes.
 For NPCs prioritize explicit ancestry (use key ancestry), heritage when known,
 skin_color/complexion, fur_color, scale_color or feather_color as appropriate,
 hair, eyes, build, distinctive anatomy/markings, and current clothing/location.
@@ -279,11 +362,14 @@ leave it empty for OOC questions/descriptions that did not advance the world.
 Use event_evidence for a short exact span of GM narration that confirms the
 event. Leave it empty if none exists. Put uncorroborated NPC statements in
 claims as speaker plus an exact quote or exact reported phrase from the GM
-reply. Do not copy claims into event or established entity facts.
+reply. Do not copy claims into the confirmed event. Put rumours and assumptions
+in their own arrays of exact quote spans from player or GM. State neither as
+established. Event evidence must come from the GM narration.
 Prefer concrete outcomes and discoveries over repeated greetings or conversation.
 If appropriate, private_hook may be a SHORT possible future story direction,
 not an established fact; otherwise leave it empty.
-For explicit player OOC corrections record the corrected values only.
+For an explicit (correct ...) or (retcon ...) use the player's exact wording
+about the named entity and property. A recollection is not a correction.
 """
 
 
@@ -305,6 +391,8 @@ class CampaignMemory:
         for folder in ("Future plot ideas", "GM plans", "Hidden lore", "Secrets"):
             (self.gm / folder).mkdir(parents=True, exist_ok=True)
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="circe-memory")
+        self.pending_lock = threading.Lock()
+        self.queued_turns = set()
         self.lock = threading.RLock()
         if self.db.exists():
             backup = self.base / "circe-campaign.before-v4.sqlite3"
@@ -391,6 +479,8 @@ class CampaignMemory:
                     c.kind=CASE WHEN f.key='workplace' THEN 'works_at' ELSE 'located_at' END)
             """)
 
+            db.executescript(EVIDENCE_SCHEMA)
+
         model = os.environ.get("CIRCE_EMBED_MODEL", "").strip()
         self.event_search = EventSearch(self.connect, embedder or (LocalEmbeddings(model) if model else None))
 
@@ -439,7 +529,7 @@ class CampaignMemory:
             entity = entities.setdefault(row["id"], {"id": row["id"], "name": row["name"], "category": row["category"], "facts": {}, "current": {}, "aliases": [], "connections": []})
             if row["key"]:
                 entity["facts"][row["key"]] = row["value"]
-                if row["scope"] == "current":
+                if fact_scope(row["key"], row["scope"]) == "current":
                     entity["current"][row["key"]] = row["value"]
         for row in alias_rows:
             if row["entity_id"] in entities:
@@ -521,8 +611,22 @@ class CampaignMemory:
         db.execute("INSERT OR IGNORE INTO merged_records VALUES(?,?,?,?,?)", (campaign,category,old["name"],target,json.dumps({"entity":dict(old),"facts":[dict(x) for x in old_facts],"connections":[dict(x) for x in old_links],"aliases":[x["alias"] for x in old_aliases]})))
         for fact in old_facts:
             existing = db.execute("SELECT * FROM facts WHERE entity_id=? AND key=?", (target,fact["key"])).fetchone()
-            if not existing or (fact["scope"] == "stable" and fact["turn_id"] < existing["turn_id"]) or (fact["scope"] == "current" and fact["turn_id"] > existing["turn_id"]):
-                db.execute("INSERT OR REPLACE INTO facts(entity_id,key,value,turn_id,scope) VALUES(?,?,?,?,?)", (target,fact["key"],fact["value"],fact["turn_id"],fact["scope"]))
+            scope = fact_scope(fact["key"], existing["scope"] if existing else fact["scope"])
+            if existing and scope == "stable" and fact["value"].casefold() != existing["value"].casefold():
+                incoming = db.execute("""
+                    SELECT id FROM memory_evidence WHERE campaign=? AND entity_id=? AND property=?
+                    AND turn_id=? AND accepted=1 ORDER BY id DESC LIMIT 1
+                """, (campaign, source, fact["key"], fact["turn_id"])).fetchone()
+                evidence_id = incoming["id"] if incoming else save_evidence(
+                    db, campaign, fact["turn_id"], Evidence("legacy", "legacy", ""),
+                    entity=source, key=fact["key"], value=fact["value"], accepted=True,
+                )
+                save_conflict(db, campaign, target, fact["key"], existing, evidence_id, "merge conflict")
+            elif not existing or (scope == "current" and fact["turn_id"] > existing["turn_id"]):
+                db.execute("INSERT OR REPLACE INTO facts(entity_id,key,value,turn_id,scope) VALUES(?,?,?,?,?)",
+                           (target,fact["key"],fact["value"],fact["turn_id"],scope))
+        db.execute("UPDATE memory_evidence SET entity_id=? WHERE campaign=? AND entity_id=?", (target, campaign, source))
+        db.execute("UPDATE OR IGNORE memory_conflicts SET entity_id=? WHERE campaign=? AND entity_id=?", (target, campaign, source))
         for alias in [old["name"]] + [x["alias"] for x in old_aliases]:
             if alias.casefold() != canonical["name"].casefold():
                 db.execute("INSERT OR IGNORE INTO aliases VALUES(?,?)", (target,alias))
@@ -624,6 +728,48 @@ class CampaignMemory:
                 return candidates[0] if len(candidates) == 1 else None
         return None
 
+    def historical_fact_evidence(self, campaign, focus, entities, topic, historical):
+        if not focus:
+            return []
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT entity_id,turn_id,kind,quote,speaker,property,value,accepted
+                FROM memory_evidence WHERE campaign=? AND entity_id IN (
+            """ + ",".join("?" for _ in focus) + """)
+                AND quote!='' AND property NOT LIKE 'connection:%'
+                AND kind IN ('observed','correction','npc_claim','rumour','assumption')
+                ORDER BY turn_id DESC,id DESC LIMIT 48
+            """, (campaign, *focus)).fetchall()
+        names = {word for eid in focus if eid in entities
+                 for label in [entities[eid]["name"], *entities[eid]["aliases"]] for word in event_terms(label)}
+        terms = set(event_terms(topic)) - names
+        selected = []
+        seen = " ".join(event for event, _ in historical).casefold()
+        for row in rows:
+            entity = entities.get(row["entity_id"])
+            if not entity or row["quote"].rstrip(".!?").casefold() in seen:
+                continue
+            if terms and not terms.intersection(event_terms(row["quote"] + " " + row["property"], limit=None)):
+                continue
+            kind = row["kind"]
+            if kind in {"observed", "correction"}:
+                equivalent = {key: value for raw, value in entity["facts"].items()
+                              for key in [KEY_ALIASES.get(raw, raw)]}
+                if not row["accepted"] or not equivalent.get(row["property"]) or equivalent[row["property"]] == row["value"]:
+                    continue
+                label = "Earlier correction" if kind == "correction" else "Earlier observation"
+            else:
+                label = EVENT_LABELS[kind] + (f" ({row['speaker']})" if row["speaker"] else "")
+                if any(score["turn"] == row["turn_id"] and EVENT_LABELS[kind] in event
+                       and contains(event, row["value"]) for event, score in historical):
+                    continue
+            text = f'{label}: “{row["quote"]}”'
+            selected.append((text, {"source": "historical fact evidence", "turn": row["turn_id"], "score": 0.5}))
+            seen += " " + row["quote"].casefold()
+            if len(selected) == 2:
+                break
+        return selected
+
     def context(self, campaign, player, fallback=None, *, source=None):
         started = time.perf_counter()
         provider = self.event_search.embedder
@@ -677,11 +823,11 @@ class CampaignMemory:
         profile_mode = "keyword"
         # Targeted descriptions and history subjects can retrieve established profiles.
         if not focus and (category or recall or re.search(r"\b(?:who is|where is|tell me about|describe)\b", player, re.I)):
-            terms = set(event_terms(player)) - {"location", "place", "person", "describe"}
+            terms = set(history_topics(player)) - {"location", "place", "person", "describe"}
             if terms and not re.search(r"\b(?:he|him|his|she|her|hers|they|them|their|here|there)\b", player, re.I):
                 occupational = {"career", "occupation", "profession", "background", "job"}
-                related = SEAFARING_TERMS if terms & SEAFARING_TERMS and (terms & occupational or category == "npc") else set()
-                topics = terms - occupational or terms
+                related = SEAFARING_TERMS if terms & SEAFARING_TERMS and (set(event_terms(player)) & occupational or category == "npc") else set()
+                topics = terms
                 lexical = sorted(topics | related)
                 with self.connect() as db:
                     candidates = [r["id"] for r in db.execute("""
@@ -706,9 +852,11 @@ class CampaignMemory:
                     facts = prioritized_facts(entity["facts"], 16, 200)
                     labels = " ".join([entity["name"], *entity["aliases"], *entity["facts"].values()])
                     tokens = set(event_terms(labels, limit=None))
-                    overlap = len(topics & tokens) / len(topics)
-                    if related and not overlap and related & tokens and entity["category"] == "npc":
-                        overlap = 1 / len(topics)
+                    hits = topics & tokens
+                    if related and related & tokens and entity["category"] == "npc":
+                        hits |= topics & related
+                    required = min(len(topics), max(2, (len(topics) + 1) // 2))
+                    overlap = len(hits) / len(topics) if len(hits) >= required else 0
                     primary = ("occupation", "role", "background", "description", "affiliation")
                     document = [k.replace("_", " ") + ": " + facts[k]
                                 for k in (*primary, *(key for key in facts if key not in primary)) if k in facts]
@@ -747,6 +895,9 @@ class CampaignMemory:
                 facts = dict(list((matching | facts).items())[:12])
             candidate = {"name": entity["name"], "category": entity["category"], "aliases": entity["aliases"][:6],
                          "facts": facts, "connections": entity["connections"][:6]}
+            changing = [key for key in facts if key in entity["current"]]
+            if changing:
+                candidate["current_properties"] = changing
             ranked.append(candidate)
             entity_scores[(entity["category"], entity["name"])] = {
                 "name": entity["name"], "source": entity["category"], "score": round(ranks[eid][0], 3),
@@ -760,6 +911,9 @@ class CampaignMemory:
                       for label in [entities[eid]["name"], *entities[eid]["aliases"][:4]]]
             query = player + (" " + reference["name"] if reference else "")
             historical, mode = self.event_search.search(campaign, query, labels)
+            if source == "history":
+                additional = self.historical_fact_evidence(campaign, list(dict.fromkeys(focus)), entities, player, historical)
+                historical = historical[:4 - len(additional)] + additional if additional else historical
         if profile_mode == "hybrid":
             mode = "hybrid"
         hooks = []
@@ -789,7 +943,7 @@ class CampaignMemory:
         sources = list(dict.fromkeys(
             (["recent scene"] if history and source is None else [])
             + [score["source"] for score in scores]
-            + (["campaign history"] if event_scores else [])
+            + [score["source"] for score in event_scores]
             + (["private GM hooks"] if private["tentative_future_hooks"] else [])
         ))
         self.last_route[campaign] = {
@@ -821,6 +975,44 @@ class CampaignMemory:
     def command(self, campaign, text):
         if re.fullmatch(r"\(\s*memory route\s*\)",text,re.I):
             return "Last memory route: " + json.dumps(self.last_route.get(campaign,{}),ensure_ascii=False)
+        if re.fullmatch(r"\(\s*memory conflicts\s*\)", text, re.I):
+            with self.connect() as db:
+                conflicts = db.execute("""
+                    SELECT n.name,c.property,c.established_value,c.established_turn,c.disposition,
+                           e.turn_id,e.kind,e.source,e.quote,e.value,p.source AS previous_source,
+                           p.quote AS previous_quote
+                    FROM memory_conflicts c JOIN memory_evidence e ON e.id=c.incoming_evidence
+                    JOIN entities n ON n.id=c.entity_id AND n.campaign=c.campaign
+                    LEFT JOIN memory_evidence p ON p.id=(
+                        SELECT prior.id FROM memory_evidence prior WHERE prior.campaign=c.campaign
+                        AND prior.entity_id=c.entity_id AND prior.property=c.property
+                        AND prior.turn_id=c.established_turn AND prior.value=c.established_value
+                        AND prior.accepted=1 ORDER BY prior.id LIMIT 1
+                    )
+                    WHERE c.campaign=? AND NOT EXISTS(SELECT 1 FROM hidden_entities h WHERE h.entity_id=n.id)
+                    ORDER BY c.id DESC LIMIT 10
+                """, (campaign,)).fetchall()
+                identities = db.execute("""
+                    SELECT n.name,e.quote,e.turn_id,e.source FROM memory_evidence e
+                    JOIN entities n ON n.id=e.entity_id AND n.campaign=e.campaign
+                    WHERE e.campaign=? AND e.kind='ambiguous_identity'
+                    AND NOT EXISTS(SELECT 1 FROM hidden_entities h WHERE h.entity_id=n.id)
+                    ORDER BY e.id DESC LIMIT 5
+                """, (campaign,)).fetchall()
+            lines = []
+            for row in conflicts:
+                previous = f'turn {row["established_turn"]}, {row["previous_source"] or "legacy"}'
+                line = f'- {row["name"]} — {row["property"]}: {row["established_value"]} ({previous})'
+                if row["previous_quote"]:
+                    line += f' “{row["previous_quote"]}”'
+                line += (f' / {row["value"]} (turn {row["turn_id"]}, {row["source"]}, '
+                         f'{row["kind"]}, {row["disposition"]})')
+                if row["quote"]:
+                    line += f' “{row["quote"]}”'
+                lines.append(line)
+            lines.extend(f'- {r["name"]} — ambiguous identity (turn {r["turn_id"]}, {r["source"]}) “{r["quote"]}”'
+                         for r in identities)
+            return "\n".join(lines) if lines else "No recorded fact conflicts in this campaign."
         recall=re.fullmatch(r"\(\s*recall\s+(.+?)\s*\)",text,re.I)
         if recall:
             target=recall[1]
@@ -872,20 +1064,51 @@ class CampaignMemory:
             if re.fullmatch(r"\(\s*(memory status|memory)\s*\)", text, re.I):
                 turn_count, indexed = db.execute("SELECT COUNT(*),COALESCE(SUM(processed),0) FROM turns WHERE campaign=?", (campaign,)).fetchone()
                 count = db.execute("SELECT COUNT(*) FROM entities WHERE campaign=?", (campaign,)).fetchone()[0]
-                return f"Memory: {turn_count} saved exchanges, {indexed} indexed, {count} known entities. Player notes: {self.player}"
+                failed = db.execute("""
+                    SELECT count(*) FROM memory_extraction_failures f JOIN turns t ON t.id=f.turn_id
+                    WHERE t.campaign=? AND t.processed=0
+                """, (campaign,)).fetchone()[0]
+                return (f"Memory: {turn_count} saved exchanges, {indexed} indexed, {count} known entities. "
+                        f"{turn_count-indexed} pending ({failed} awaiting retry). Player notes: {self.player}")
             if re.fullmatch(r"\(\s*(show (my )?known npcs|known npcs)\s*\)", text, re.I):
                 names = [e["name"] for e in self.entities(campaign) if e["category"] == "npc"]
                 return "Known NPCs:\n" + "\n".join("- " + n for n in names) if names else "No NPCs indexed yet."
             if re.fullmatch(r"\(\s*(recap( the campaign)?|campaign recap)\s*\)", text, re.I):
-                events = db.execute("SELECT event FROM turns WHERE campaign=? AND event!='' ORDER BY id DESC LIMIT 15", (campaign,)).fetchall()
-                return "Recent campaign events:\n" + "\n".join("- " + r["event"] for r in reversed(events)) if events else "No campaign events indexed yet."
+                public, _, _ = self.context(campaign, "", source="history")
+                answer = render_recollection(public)
+                return "Recent campaign events:\n" + answer if answer else "No campaign events indexed yet."
         return None
 
     def record(self, campaign, player, gm, extractor):
         with self.connect() as db:
             turn_id = db.execute("INSERT INTO turns(campaign,player,gm) VALUES(?,?,?)", (campaign, player, gm)).lastrowid
-        self.worker.submit(self.index, turn_id, extractor)
+        self.queue_extraction(turn_id, extractor)
         return turn_id
+
+    def queue_extraction(self, turn_id, extractor):
+        with self.pending_lock:
+            if turn_id in self.queued_turns:
+                return False
+            self.queued_turns.add(turn_id)
+            try:
+                work = self.worker.submit(self.index, turn_id, extractor)
+            except RuntimeError:
+                self.queued_turns.discard(turn_id)
+                raise
+
+        def finish(_):
+            with self.pending_lock:
+                self.queued_turns.discard(turn_id)
+
+        work.add_done_callback(finish)
+        return True
+
+    def retry_pending(self, extractor, campaign=None):
+        with self.connect() as db:
+            ids = [row["id"] for row in db.execute("""
+                SELECT id FROM turns WHERE processed=0 AND (? IS NULL OR campaign=?) ORDER BY id
+            """, (campaign, campaign))]
+        return len(ids), sum(self.queue_extraction(turn_id, extractor) for turn_id in ids)
 
     def portrait_candidates(self, campaign, turn_id):
         with self.connect() as db:
@@ -900,12 +1123,78 @@ class CampaignMemory:
 
     def recover(self, extractor):
         with self.connect() as db:
-            rows = db.execute("SELECT id FROM turns WHERE processed=0 ORDER BY id").fetchall()
             campaigns = db.execute("SELECT DISTINCT campaign FROM turns WHERE processed=1").fetchall()
         for campaign in campaigns:
             self.worker.submit(self.export, campaign["campaign"])
-        for row in rows:
-            self.worker.submit(self.index, row["id"], extractor)
+        self.retry_pending(extractor)
+
+    def apply_fact(self, db, campaign, eid, turn, fact, labels, correction, other_names, entries, *, identity_uncertain=False):
+        if not isinstance(fact, dict) or not isinstance(fact.get("key"), str) or not isinstance(fact.get("value"), str):
+            return
+        given_key = re.sub(r"[^a-z0-9_]+", "_", plain(fact["key"], 48).lower()).strip("_")
+        key = KEY_ALIASES.get(given_key, given_key)
+        value = plain(fact["value"])
+        if not key or not value:
+            return
+        equivalent = [key, *(alias for alias, canonical in KEY_ALIASES.items() if canonical == key)]
+        previous = db.execute(
+            "SELECT key,value,turn_id,scope FROM facts WHERE entity_id=? AND key IN ("
+            + ",".join("?" for _ in equivalent) + ") ORDER BY turn_id DESC, key LIMIT 1",
+            (eid, *equivalent),
+        ).fetchone()
+        scope = fact_scope(key, previous["scope"] if previous else fact.get("scope"))
+        proof, supported = validate_fact(
+            fact, value, turn["gm"], turn["player"], correction, labels, scope == "current", other_names,
+        )
+        if not proof:
+            return
+        if proof.kind == "npc_claim":
+            attributed = next((entry.speaker for entry in entries if entry.kind == "npc_claim"
+                               and contains(entry.quote, value) and contains(proof.quote, entry.quote.rstrip(".!?"))), "")
+            proof = proof._replace(speaker=attributed)
+        differs = previous and previous["value"].casefold() != value.casefold()
+        disposition = None
+        if previous and (differs or proof.kind == "negated"):
+            if identity_uncertain and proof.kind != "correction":
+                disposition = "identity uncertain"
+            elif not supported:
+                disposition = proof.kind
+            elif previous["turn_id"] >= turn["id"]:
+                disposition = "out of order"
+            elif proof.kind == "correction":
+                disposition = "corrected"
+            elif scope == "stable":
+                disposition = "stable conflict"
+        accepted = supported and (not identity_uncertain or proof.kind == "correction") and disposition in {None, "corrected"}
+        evidence_id = save_evidence(db, campaign, turn["id"], proof, entity=eid, key=key, value=value, accepted=accepted)
+        if disposition:
+            save_conflict(db, campaign, eid, key, previous, evidence_id, disposition)
+        if not accepted or (previous and previous["turn_id"] >= turn["id"]):
+            return
+        if previous and (differs or scope == "current") and not db.execute("""
+            SELECT 1 FROM memory_evidence WHERE campaign=? AND entity_id=? AND property=? AND turn_id=? AND accepted=1
+        """, (campaign, eid, key, previous["turn_id"])).fetchone():
+            save_evidence(db, campaign, previous["turn_id"], Evidence("legacy", "legacy", ""),
+                          entity=eid, key=key, value=previous["value"], accepted=True)
+        if not previous or differs or scope == "current":
+            db.execute("""
+                INSERT INTO facts(entity_id,key,value,turn_id,scope) VALUES(?,?,?,?,?)
+                ON CONFLICT(entity_id,key) DO UPDATE SET value=excluded.value,turn_id=excluded.turn_id,scope=excluded.scope
+            """, (eid, previous["key"] if previous else key, value, turn["id"], scope))
+
+    def apply_connection(self, db, campaign, eid, turn, kind, target, proof):
+        latest = db.execute("SELECT max(turn_id) FROM connections WHERE source=? AND kind=?", (eid, kind)).fetchone()[0]
+        if kind in CURRENT_RELATIONS and latest is not None and latest > turn["id"]:
+            return
+        if kind in CURRENT_RELATIONS:
+            db.execute("DELETE FROM connections WHERE source=? AND kind=? AND target!=?", (eid, kind, target["id"]))
+        db.execute("""
+            INSERT INTO connections VALUES(?,?,?,?) ON CONFLICT(source,target,kind)
+            DO UPDATE SET turn_id=max(connections.turn_id,excluded.turn_id)
+        """, (eid, target["id"], kind, turn["id"]))
+        if proof:
+            save_evidence(db, campaign, turn["id"], proof, entity=eid, key="connection:" + kind,
+                          value=target["name"], accepted=True)
 
     def index(self, turn_id, extractor):
         try:
@@ -924,18 +1213,18 @@ class CampaignMemory:
             result = extractor(EXTRACT_PROMPT, json.dumps({"player": turn["player"], "gm": turn["gm"], "preceding_scene": [{"player":r["player"][:800],"gm":r["gm"][:1000]} for r in reversed(preceding)], "known_entities": compact}, ensure_ascii=False), FACT_SCHEMA)
             if not isinstance(result, dict) or not isinstance(result.get("entities"), list):
                 raise ValueError("Invalid memory extraction")
-            correction = bool(re.match(r"\(\s*(correct|retcon|remember)\b", turn["player"], re.I))
+            correction = bool(re.fullmatch(r"\s*\(\s*(?:correct|retcon)\b[\s\S]+\)\s*", turn["player"], re.I))
             visible = turn["player"] + "\n" + turn["gm"]
             prior = "\n".join(r["player"] + " " + r["gm"] for r in preceding)
             scene = turn["player"] + "\n" + prior
             spoken_turn = not re.fullmatch(r"\s*\([\s\S]*\)\s*", turn["player"])
-            visible_flat = plain(visible, 16000).casefold()
-            narration = plain(turn["gm"], len(turn["gm"]))
-            claims = verified_claims(result, narration)
-            independent = narration
-            for _, quote in claims:
-                independent = re.sub(re.escape(quote), "", independent, flags=re.I)
+            event, entries = public_event(result, turn["gm"], turn["player"], spoken_turn)
+            known_names = [entity["name"] for entity in known]
+            known_names.extend(plain(item.get("name"), 90) for item in result["entities"][:12] if isinstance(item, dict))
             with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT processed FROM turns WHERE id=?", (turn_id,)).fetchone()[0]:
+                    return
                 processed = []
                 for entity in result["entities"][:12]:
                     if not isinstance(entity, dict) or entity.get("category") not in CATEGORIES:
@@ -944,12 +1233,15 @@ class CampaignMemory:
                     if not name or name.casefold() in {"circe potion tester", "player", "unknown", "unnamed", "circe", os.environ.get("CIRCE_PLAYER_NAME","Morgana").casefold()}:
                         continue
                     category = entity["category"]
+                    extracted_name = name
                     proposed = entity.get("aliases") or []
                     incoming = entity.get("facts") or []
                     if category == "npc":
                         name = self.full_npc_name(db, campaign, name, turn["gm"], scene)
-                    evidence = plain(entity.get("evidence"), 350).casefold()
-                    supported = len(evidence) >= 5 and evidence in visible_flat
+                    evidence = plain(entity.get("evidence"), 350)
+                    contact = (category == "npc" and entity.get("relevance") in {"direct", "plot"}
+                               and entity.get("importance") != "background"
+                               and len(evidence) >= 5 and interacted([name, extracted_name], turn["player"], turn["gm"], evidence))
                     direct = self.find_entity(db,campaign,category,name)
                     existing = direct
                     if category == "npc" and not existing:
@@ -969,13 +1261,28 @@ class CampaignMemory:
                                     existing = candidate
                             elif re.search(label_pattern(candidate["name"]), visible + "\n" + prior, re.I):
                                 existing = candidate
-                    if not existing:
-                        if entity.get("importance") == "background":
+                    if category == "npc":
+                        if existing and re.search(
+                            r"\b(?:another|a different|a second|a new)\s+" + label_pattern(name), visible, re.I
+                        ):
+                            span = evidence_span(turn["gm"], name) or evidence_span(turn["player"], name)
+                            if span:
+                                role = "gm" if evidence_span(turn["gm"], name) else "player"
+                                save_evidence(db, campaign, turn_id, Evidence("ambiguous_identity", role, span[1][:400]),
+                                              entity=existing["id"], key="identity", value=name)
                             continue
-                        if category == "npc":
-                            if entity.get("relevance") not in ("direct","plot","requested") or not supported:
-                                print("Memory skipped incidental NPC:",name,flush=True)
+                        if not existing:
+                            known_aliases = db.execute("""
+                                SELECT count(*) FROM aliases a JOIN entities e ON e.id=a.entity_id
+                                WHERE e.campaign=? AND e.category='npc' AND a.alias=? COLLATE NOCASE
+                            """, (campaign, name)).fetchone()[0]
+                            generic = re.fullmatch(r"(?:a |an |the )?(?:unnamed |nameless )?"
+                                                   r"(?:guard|sailor|patron|merchant|dockhand|bystander|stranger|soldier|bartender)s?",
+                                                   name, re.I)
+                            if known_aliases or not contact or generic:
                                 continue
+                    elif not existing and entity.get("importance") == "background":
+                        continue
                     if existing:
                         canonical = existing
                     else:
@@ -987,8 +1294,7 @@ class CampaignMemory:
                         canonical = self.find_entity(db,campaign,category,name)
                     eid = canonical["id"]
                     db.execute("UPDATE entities SET updated=? WHERE id=?", (turn_id,eid))
-                    # Merge only aliases explicitly identified by the archivist as the same
-                    # entity. Neither matching roles nor fuzzy text alone triggers a merge.
+                    # Consolidate only aliases supported by the scene.
                     permitted = list(self.npc_aliases(db, campaign, canonical["name"], proposed[:8],
                                                       incoming, turn["gm"], scene)) if category == "npc" else proposed[:8]
                     for label in permitted:
@@ -1002,64 +1308,81 @@ class CampaignMemory:
                             self.merge(db,campaign,category,old,canonical)
                         else:
                             db.execute("INSERT OR IGNORE INTO aliases VALUES(?,?)", (eid,alias))
-                    if category == "npc" and spoken_turn and supported and entity.get("relevance") in {"direct", "plot"}:
+                    labels = [canonical["name"], name, *permitted]
+                    labels.extend(row["alias"] for row in db.execute("SELECT alias FROM aliases WHERE entity_id=?", (eid,)))
+                    labels = list(dict.fromkeys(labels))
+                    ambiguous_name = category == "npc" and db.execute("""
+                        SELECT 1 FROM memory_evidence WHERE campaign=? AND entity_id=?
+                        AND kind='ambiguous_identity' AND value=? COLLATE NOCASE LIMIT 1
+                    """, (campaign, eid, extracted_name)).fetchone()
+                    uncertain_identity = bool(category == "npc" and not correction and (
+                        ambiguous_name or not compatible_npc_facts(db, [eid], incoming)
+                    ))
+                    if contact and not uncertain_identity:
                         db.execute("UPDATE entities SET first_encounter=? WHERE id=? AND first_encounter IS NULL", (turn_id, eid))
-                    if isinstance(entity.get("facts"), list):
-                        for fact in entity["facts"][:20]:
-                            if not isinstance(fact, dict):
-                                continue
-                            key = re.sub(r"[^a-z0-9_]+", "_", plain(fact.get("key"),48).lower()).strip("_")
-                            key = KEY_ALIASES.get(key,key)
-                            value = plain(fact.get("value"))
-                            if not key or not value:
-                                continue
-                            if category == "npc" and not correction:
-                                value_pattern = label_pattern(value)
-                                known_labels = {name.casefold(), canonical["name"].casefold(), *(label.casefold() for label in permitted)}
-                                if (any(speaker.casefold() in known_labels and re.search(value_pattern, quote, re.I)
-                                        for speaker, quote in claims) and not re.search(value_pattern, independent, re.I)):
-                                    continue
-                            scope = "current" if key in MUTABLE or (key not in IDENTITY and fact.get("scope") == "current") else "stable"
-                            previous = db.execute("SELECT scope FROM facts WHERE entity_id=? AND key=?", (eid,key)).fetchone()
-                            if previous and previous["scope"] == "stable" and not correction:
-                                scope = "stable"
-                            if correction or scope == "current":
-                                db.execute("INSERT INTO facts(entity_id,key,value,turn_id,scope) VALUES(?,?,?,?,?) ON CONFLICT(entity_id,key) DO UPDATE SET value=excluded.value,turn_id=excluded.turn_id,scope=excluded.scope", (eid,key,value,turn_id,scope))
-                            else:
-                                db.execute("INSERT OR IGNORE INTO facts(entity_id,key,value,turn_id,scope) VALUES(?,?,?,?,?)", (eid,key,value,turn_id,scope))
-                    processed.append((eid,entity))
+                    if isinstance(incoming, list):
+                        for fact in incoming[:20]:
+                            self.apply_fact(db, campaign, eid, turn, fact, labels, correction, known_names, entries,
+                                            identity_uncertain=uncertain_identity)
+                    if not uncertain_identity:
+                        processed.append((eid, entity, labels))
                 # Resolve links only after every entity in this turn has been saved.
-                for eid,entity in processed:
+                for eid, entity, labels in processed:
                     if not db.execute("SELECT 1 FROM entities WHERE id=?", (eid,)).fetchone():
                         canonical = self.find_entity(db, campaign, entity["category"], plain(entity.get("name"), 90), include_alias=True)
                         if not canonical:
                             continue
                         eid = canonical["id"]
                     for link in (entity.get("connections") or [])[:12]:
-                        if not isinstance(link,dict) or link.get("kind") not in RELATION_TYPES or link.get("category") not in CATEGORIES:
+                        if not isinstance(link, dict) or link.get("kind") not in RELATION_TYPES or link.get("category") not in CATEGORIES:
                             continue
-                        target = self.find_entity(db,campaign,link["category"],plain(link.get("name"),90),include_alias=True)
-                        if not target or target["id"] == eid:
-                            continue
+                        target_label = plain(link.get("name"), 90)
+                        target = self.find_entity(db, campaign, link["category"], target_label, include_alias=True)
+                        span = evidence_span(turn["gm"], link.get("evidence"))
                         kind = link["kind"]
-                        if kind in CURRENT_RELATIONS:
-                            db.execute("DELETE FROM connections WHERE source=? AND kind=? AND target!=?", (eid,kind,target["id"]))
-                        db.execute("INSERT OR REPLACE INTO connections VALUES(?,?,?,?)", (eid,target["id"],kind,turn_id))
-                    # A location fact can create an explicit connection even when the
-                    # archivist didn't return a separate relationship field.
+                        if (not target or target["id"] == eid or not span
+                                or classify_span(span[1], span[2]) != "observed"
+                                or NEGATED.search(span[0]) or (kind in CURRENT_RELATIONS and PAST.search(span[0]))
+                                or not any(contains(span[0], label) for label in labels)
+                                or not contains(span[0], target_label)
+                                or not connection_language(kind, span[0])):
+                            continue
+                        self.apply_connection(db, campaign, eid, turn, kind, target, Evidence("observed", "gm", span[0]))
                     if entity["category"] == "npc":
-                        for r in db.execute("SELECT key,value FROM facts WHERE entity_id=? AND key IN ('location','current_location','workplace')", (eid,)).fetchall():
-                            target = self.find_entity(db,campaign,"location",r["value"],include_alias=True)
-                            if target:
-                                kind = "works_at" if r["key"] == "workplace" else "located_at"
-                                db.execute("DELETE FROM connections WHERE source=? AND kind=? AND target!=?", (eid,kind,target["id"]))
-                                db.execute("INSERT OR IGNORE INTO connections VALUES(?,?,?,?)", (eid,target["id"],kind,turn_id))
-                event = public_event(result, narration, claims)
-                db.execute("UPDATE turns SET processed=1,event=?,private_hook=? WHERE id=?", (event,plain(result.get("private_hook"),600),turn_id))
-            self.export(campaign)
-            print(f"Memory indexed turn {turn_id}.", flush=True)
+                        locations = db.execute("""
+                            SELECT key,value FROM facts WHERE entity_id=? AND turn_id=?
+                            AND key IN ('location','current_location','workplace')
+                            ORDER BY key='current_location' DESC
+                        """, (eid, turn_id)).fetchall()
+                        applied = set()
+                        for row in locations:
+                            kind = "works_at" if row["key"] == "workplace" else "located_at"
+                            target = self.find_entity(db, campaign, "location", row["value"], include_alias=True)
+                            if target and kind not in applied:
+                                self.apply_connection(db, campaign, eid, turn, kind, target, None)
+                                applied.add(kind)
+                for entry in entries:
+                    save_evidence(db, campaign, turn_id, entry, value=entry.quote, accepted=entry.kind == "event")
+                db.execute("UPDATE turns SET processed=1,event=?,private_hook=? WHERE id=?",
+                           (event, plain(result.get("private_hook"), 600), turn_id))
+                db.execute("DELETE FROM memory_extraction_failures WHERE turn_id=?", (turn_id,))
         except Exception as error:
             print(f"Memory indexing failed for turn {turn_id}; transcript saved: {error}", flush=True)
+            try:
+                with self.connect() as db:
+                    db.execute("""
+                        INSERT INTO memory_extraction_failures(turn_id,failures,error)
+                        SELECT id,1,? FROM turns WHERE id=? AND processed=0
+                        ON CONFLICT(turn_id) DO UPDATE SET failures=failures+1,error=excluded.error
+                    """, (type(error).__name__, turn_id))
+            except sqlite3.Error as audit_error:
+                print(f"Could not record extraction failure for turn {turn_id}: {audit_error}", flush=True)
+        else:
+            print(f"Memory indexed turn {turn_id}.", flush=True)
+            try:
+                self.export(campaign)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                print(f"Obsidian export deferred for turn {turn_id}: {error}", flush=True)
 
     def export(self, campaign, force_art=False):
         with self.lock:

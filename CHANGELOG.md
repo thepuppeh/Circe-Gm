@@ -4,7 +4,18 @@ Versions identify Circe repository releases. Foundry module and bridge runtime v
 
 ## Unreleased
 
-### Proposed v10.1.0-dev.2 checkpoint
+### Proposed v10.1.0-dev.3 checkpoint
+
+- Protect stable facts from accidental overwrites and preserve the source history of changing circumstances. Record contradictions with the earlier and incoming turns, and accept explicit, sourced player corrections.
+- Track observed facts, witnessed events, NPC claims, rumours, and assumptions separately. Use the same evidence in concise history and recap replies.
+- Require direct interaction for new NPC records. Quarantine ambiguous same-name observations and prevent unrelated aliases from absorbing facts.
+- Recover common JSON formatting errors, retry invalid extractions from the intact transcript, and expose pending work and conflicts through memory commands.
+- Add evidence and failure tables without rewriting earlier facts, events, or transcripts.
+- Bound structured Ollama extraction output and accept literal evidence from the configured model's alternate claim and rumour fields.
+- Add campaign-scoped (memory retry), with duplicate queue requests ignored.
+- Log embedding error bodies, retry oversized inputs once, and filter transcript-only and partial matches from keyword fallback.
+
+## v10.1.0-dev.2
 
 - Route campaign facts, scene context, history, published PDFs, and live Foundry data by the player's request.
 - Resolve exact NPC names and aliases, unambiguous pronouns, and recent location references.
@@ -19,7 +30,7 @@ Versions identify Circe repository releases. Foundry module and bridge runtime v
 - Add a Foundry world setting for automatic artwork and display portrait progress. Retain the bridge artwork switch and manual rendering commands.
 - Resolve explicit full-name introductions when extraction keeps the short label, and migrate portrait links when confirmed duplicate records merge.
 
-### v10.1.0-dev.1 preparation
+## v10.1.0-dev.1
 
 - Extracted the PF2e Foundry adapter into `Python/pf2e_foundry.py`, retaining support for the legacy and current character payloads and the existing action responses.
 - Added portable Obsidian path configuration through the environment or an ignored local JSON file, with a fallback for existing installations at the original default path. Blank section overrides use the vault's Player and GM folders.

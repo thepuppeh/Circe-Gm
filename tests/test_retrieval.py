@@ -162,6 +162,34 @@ class RetrievalTests(MemoryFixture):
         self.assertEqual(self.memory.last_route["alpha"]["ranking"], "keyword fallback")
         embedder.assert_called_once()
 
+    def test_keyword_fallback_drops_transcript_only_and_partial_topic_matches(self):
+        embedder = Mock(return_value=None)
+        embedder.model = "offline"
+        self.memory = self.open_memory(embedder=embedder)
+        self.entity("Tailor", occupation="tailor", background="changed career twice")
+        self.turn("I ask about a nautical career.", "You pause and look around.", "The party bought apples.")
+        self.turn("I ask about pirate ships.", "We talk at the market.", "We repaired a ship.")
+        self.assertEqual(self.context("nautical career", source="history")["recent_events"], [])
+        self.assertEqual(self.names("nautical career", source="history"), [])
+        self.assertEqual(self.context("pirate ships", source="history")["recent_events"], [])
+        self.turn("I walk along the docks.", "You find the wreck.", "We discovered a pirate ship.")
+        self.assertEqual(self.context("pirate ships", source="history")["recent_events"], ["We discovered a pirate ship."])
+
+    def test_embedding_400_logs_body_and_retries_only_an_oversized_input(self):
+        with patch("memory_retrieval.HTTPConnection") as factory, patch("builtins.print") as log:
+            http = factory.return_value
+            bad = Mock(status=400)
+            bad.read.return_value = b'{"error":"the input length exceeds the context length"}'
+            good = Mock(status=200)
+            good.read.return_value = b'{"embeddings":[[3,4]]}'
+            from contextlib import nullcontext
+            http.getresponse.side_effect = [nullcontext(bad), nullcontext(good)]
+            self.assertEqual(LocalEmbeddings("installed-model")(["long " * 300]), [[0.6, 0.8]])
+            self.assertIn("the input length exceeds the context length", log.call_args.args[0])
+            requests = [json.loads(call.kwargs["body"]) for call in http.request.call_args_list]
+            self.assertTrue(all(request["truncate"] for request in requests))
+            self.assertEqual(len(requests[1]["input"][0]), 256)
+
     def test_existing_database_is_indexed_and_unprocessed_events_stay_out(self):
         base = self.root / "old"
         base.mkdir()

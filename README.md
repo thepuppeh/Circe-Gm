@@ -11,6 +11,7 @@ Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure
 | `Python/circe_bridge.py` | Loopback HTTP server, turn orchestration, narration, and dispatch |
 | `Python/pf2e_foundry.py` | PF2e prompt guidance, Foundry payloads, character commands, and routing for HP and potion actions |
 | `Python/campaign_memory.py` | SQLite campaign memory, selective recall, backups, and Obsidian exports |
+| `Python/memory_evidence.py` | Source validation, extraction JSON recovery, and SQLite evidence records |
 | `Python/lore_library.py` | Local Pathfinder PDF indexing and retrieval |
 | `Python/circe_art.py` | ComfyUI jobs and cached campaign artwork |
 | `Foundry/circe-pf2e-gm/` | Foundry module for PF2e chat, actor data, and supported potion changes |
@@ -20,7 +21,7 @@ The bridge selects `PF2eFoundryAdapter` in Python. Its contract covers adapter i
 
 SQLite holds authoritative campaign memory. Obsidian is an export view. Recent dialogue supplies scene context, exact names and aliases select relevant entities, and explicit recall searches bounded historical summaries. Foundry remains authoritative for actor state. PF2e prompt guidance does not implement deterministic rules validation.
 
-## Memory retrieval in the proposed v10.1.0-dev.2 checkpoint
+## Memory retrieval
 
 The bridge uses the current utterance and recent scene to choose sources without a generative routing call. Ordinary turns use scene dialogue, relevant campaign facts, and a compact live Foundry snapshot. Recollection can also search past event summaries. Explicit rules and published-lore requests can search the local PDF index, as can travel to a new named destination. Published PDF results stay separate from campaign events.
 
@@ -41,6 +42,16 @@ For pronouns and references such as “there,” the bridge prefers an explicit 
 History search uses a campaign-scoped SQLite keyword index and can match established profiles as well as event summaries. To enable hybrid search, set `CIRCE_EMBED_MODEL` to a model already installed in local Ollama. The bridge caches event and profile vectors in SQLite by model and refreshes a vector when its source changes. Keyword search continues if embeddings are unavailable. Semantic coverage is bounded to selected profiles and recent, keyword-matched, or previously cached events, so the first lookup in a large campaign may have limited coverage. [Ollama embedding API](https://docs.ollama.com/api/embed)
 
 PDF searches prioritize passage coverage, exact phrases, and nearby query terms. Set `CIRCE_PDF_EXCERPT_WORDS` to control the excerpts in manual PDF replies and reference logs. See [INSTALL.txt](INSTALL.txt) for retrieval settings.
+
+## Evidence and extraction in the proposed v10.1.0-dev.3 checkpoint
+
+SQLite stores stable identity, ancestry, appearance, and background separately from changing circumstances such as location, occupation, relationships, health, and intentions. Changing facts update from supported newer observations and retain their earlier sources. A conflicting stable value is recorded with its turn and source. To replace it deliberately, name the character, property, and new value in an explicit command such as `(correct Alden: hair is auburn)`. Use `(memory conflicts)` to review competing values and ambiguous identities.
+
+Observed facts and witnessed developments have separate evidence records. NPC claims, rumours, and assumptions stay attributed or labeled in recollection. New NPC records require evidence of direct interaction with the player or party. A shared name can leave identity unresolved until the scene supplies a clear link or you disambiguate the record with a confirmed full name.
+
+The bridge saves both messages before extraction. It requests compact, schema-constrained JSON from local Ollama and can retry with JSON mode. If extraction still fails, the intact exchange stays pending. Use `(memory retry)` to queue pending exchanges in the current campaign without restarting. Repeating the command while an exchange is queued or running does not start another extraction. `(memory status)` shows pending work. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+The bridge log includes Ollama's embedding HTTP error body. If Ollama rejects an input for exceeding its context length, the bridge retries once with shorter text. Keyword fallback requires relevant topic coverage in the event summary or established profile facts.
 
 ## Automatic artwork
 

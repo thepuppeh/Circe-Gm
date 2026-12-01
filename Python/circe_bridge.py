@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write, render_recollection
 from lore_library import LoreLibrary, passage_match, terms
+from memory_evidence import decode_extraction
 from memory_retrieval import budget, fit, setting_int, size
 import circe_art
 from pf2e_foundry import PF2eFoundryAdapter
@@ -20,7 +21,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.0.0"
+BRIDGE_VERSION = "10.1.0-dev.3"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path("C:/CirceVault")
@@ -158,7 +159,7 @@ def handle_setting(text):
     return {"action": "reply", "text": f"✓ Lewd level set to {value}%.", "setting": True}
 
 
-def chat(model, system, player, history=None, timeout=90, diagnostics=False, **options):
+def chat(model, system, player, history=None, timeout=90, diagnostics=False, require_complete=False, **options):
     messages = [{"role": "system", "content": system}]
     if isinstance(history, list):
         for turn in history[-6:]:
@@ -181,6 +182,8 @@ def chat(model, system, player, history=None, timeout=90, diagnostics=False, **o
         print("Memory model response:",
               f"done={result.get('done_reason','unknown')}, input_tokens={result.get('prompt_eval_count','?')},",
               f"output_tokens={result.get('eval_count','?')}, characters={len(content)}",flush=True)
+    if require_complete and result.get("done_reason") == "length":
+        raise ValueError("Extraction reached its output limit")
     if result.get("done_reason") == "length" and model == "circe-rp":
         ending = list(re.finditer(r"""[.!?]+["'’”]*(?=\s|$)""", content))
         if not ending:
@@ -194,20 +197,70 @@ Return a complete JSON object, with no markdown and no commentary.
 Use this shorter example shape (the names and values below are placeholders):
 {"entities":[{"name":"Example","category":"npc","importance":"significant","relevance":"direct","evidence":"EXACT latest exchange quote","aliases":[],
 "stable":{"hair":"brown"},"current":{"clothing":"blue coat"},
-"connections":[]}],"event":"","event_evidence":"","claims":[],"private_hook":""}
+"connections":[]}],"event":"","event_evidence":"","claims":[],"rumours":[],"assumptions":[],"private_hook":""}
 Use at most three significant entities and at most eight relevant facts each.
 Categories: npc, location, faction, quest, lore, event.
 Stable and current are objects of short property-name to string value pairs.
-Connections, if established, contain objects with kind, name, category.
+Use literal values from the actual GM narration. Uncertain accounts go in
+claims, rumours or assumptions with exact quotes. Connections must provide
+kind, name, category and literal evidence naming both endpoints.
 Never copy placeholders, invent missing details, or fill a fact absent from the conversation.
 Return empty arrays or strings where nothing was established. Close every string and collection.
 """
+
+
+def compact_schema(schema, *, entities=2, facts=4):
+    limits = {"entities": entities, "facts": facts, "connections": 2, "aliases": 2,
+              "claims": 2, "rumours": 2, "assumptions": 2}
+    lengths = {"key": 48, "name": 90, "speaker": 90, "value": 120, "quote": 180, "evidence": 180,
+               "event": 140, "event_evidence": 180, "private_hook": 140}
+
+    def bounded(node, field=""):
+        if node["type"] == "array":
+            return {**node, "items": bounded(node["items"]), "maxItems": limits[field]}
+        if node["type"] == "object":
+            properties = {name: bounded(child, name) for name, child in node["properties"].items()}
+            return {**node, "properties": properties, "required": list(properties), "additionalProperties": False}
+        if field in lengths and node["type"] == "string":
+            return {**node, "maxLength": lengths[field]}
+        return node
+
+    return bounded(schema)
+
+
+def extraction_accounts(data, field):
+    entries = data.get(field)
+    if entries is None or entries == "":
+        return []
+    if isinstance(entries, dict):
+        entries = [entries]
+    if not isinstance(entries, list):
+        raise ValueError(f"{field} must be an array, got {type(entries).__name__}")
+    normalized = []
+    for index, item in enumerate(entries):
+        if not isinstance(item, dict):
+            raise ValueError(f"{field}[{index}] must be an object, got {type(item).__name__}")
+        quote = item.get("quote") or item.get("evidence")
+        if not isinstance(quote, str) or not quote.strip():
+            raise ValueError(f"{field}[{index}] needs a literal quote or evidence string")
+        entry = {"quote": quote}
+        if field == "claims":
+            speaker = item.get("speaker")
+            if not isinstance(speaker, str) or not speaker.strip():
+                raise ValueError(f"claims[{index}] needs a speaker string")
+            entry["speaker"] = speaker
+        normalized.append(entry)
+    return normalized[:3]
+
 
 def convert_compact_memory(data):
     if not isinstance(data,dict) or not isinstance(data.get("entities"),list):
         raise ValueError("Memory response has no entities list")
     if not isinstance(data.get("event"),str) or not isinstance(data.get("private_hook"),str):
         raise ValueError("Memory response is missing event or private_hook")
+    if not isinstance(data.get("event_evidence", ""), str):
+        raise ValueError("Invalid event evidence")
+    accounts = {field: extraction_accounts(data, field) for field in ("claims", "rumours", "assumptions")}
     entities=[]
     for raw in data["entities"][:4]:
         if not isinstance(raw,dict):
@@ -218,34 +271,46 @@ def convert_compact_memory(data):
             raise ValueError("Invalid entity aliases/connections")
         if isinstance(raw.get("facts"),list):
             facts=raw["facts"]
+            if any(not isinstance(fact, dict) or not isinstance(fact.get("key"), str)
+                   or not isinstance(fact.get("value"), str)
+                   or not isinstance(fact.get("evidence", ""), str) for fact in facts):
+                raise ValueError("Invalid extracted fact")
         else:
+            if "facts" in raw:
+                raise ValueError("Invalid extracted facts")
             facts=[]
             for scope in ("stable","current"):
                 block=raw.get(scope,{})
                 if not isinstance(block,dict):
                     raise ValueError("Invalid compact facts")
-                facts.extend({"key":k,"value":v,"scope":scope} for k,v in block.items() if isinstance(v,str) and v.strip())
+                for key, value in block.items():
+                    if not isinstance(value, str):
+                        raise ValueError("Invalid compact fact value")
+                    if value.strip():
+                        facts.append({"key": key, "value": value, "scope": scope})
         entities.append({"name":raw["name"],"category":raw["category"],
                          "importance":raw.get("importance","significant"),
                          "relevance":raw.get("relevance","background"),"evidence":raw.get("evidence",""),
                          "aliases":raw.get("aliases",[]),"connections":raw.get("connections",[]),"facts":facts})
     return {"entities": entities, "event": data["event"], "private_hook": data["private_hook"],
-            "event_evidence": data.get("event_evidence", ""), "claims": data.get("claims", [])}
+            "event_evidence": data.get("event_evidence", ""), **accounts}
 
 def extract_memory(system, text, schema):
-    # Use a larger context and switch away from the nested schema if it
-    # repeatedly ends prematurely. Never save malformed or partial JSON.
-    attempts=[
-        (schema,system,8192,1800,0),
-        ("json",system+"\n"+COMPACT_MEMORY_FORMAT,8192,2000,0.15),
-        ("json",system+"\n"+COMPACT_MEMORY_FORMAT+"\nKeep output especially short and complete.",12288,2600,0.3)
+    compact = ("\nReturn only compact JSON. Use a single short literal clause per evidence or quote field. "
+               "Never copy a paragraph. Keep only the most significant facts. Use quote for accounts, and "
+               "speaker for NPC claims. Use empty arrays or strings when nothing fits.")
+    attempts = [
+        (compact_schema(schema), system + compact + "\nAt most two entities and four facts per entity.", 8192, 1600),
+        ("json", system + "\n" + COMPACT_MEMORY_FORMAT + "\nAt most one entity and three facts.", 8192, 1200),
+        ("json", system + "\n" + COMPACT_MEMORY_FORMAT
+         + "\nKeep only one entity, two facts and the clearest event or account.", 8192, 1200),
     ]
     last_error=None
-    for attempt,(fmt,prompt,context,budget,temp) in enumerate(attempts,1):
+    for attempt,(fmt,prompt,context,budget) in enumerate(attempts,1):
         try:
-            result=chat("qwen3:8b",prompt,text,timeout=120,think=False,diagnostics=True,
-                        format=fmt,options={"temperature":temp,"num_ctx":context,"num_predict":budget})
-            parsed=json.loads(result)
+            result=chat("qwen3:8b",prompt,text,timeout=120,think=False,diagnostics=True,require_complete=True,
+                        format=fmt,options={"temperature":0,"num_ctx":context,"num_predict":budget})
+            parsed=decode_extraction(result)
             return convert_compact_memory(parsed)
         except (ValueError,TypeError,OSError,KeyError) as error:
             last_error=error
@@ -511,6 +576,14 @@ def gm_turn(data):
         return setting
     if MEMORY is None and re.fullmatch(r"\(\s*memory(?: status)?\s*\)", text, re.I):
         return {"action": "reply", "text": "Memory database is not initialized. Start the latest bridge.py.", "setting": True}
+    if re.fullmatch(r"\(\s*memory retry\s*\)", text, re.I):
+        if MEMORY is None:
+            answer = "Memory database is not initialized."
+        else:
+            pending, queued = MEMORY.retry_pending(extract_memory, campaign)
+            answer = (f"Queued {queued} pending exchanges for extraction. {pending - queued} already queued or running. "
+                      "Check (memory status) for progress." if pending else "No pending exchanges in this campaign.")
+        return {"action": "reply", "text": answer, "setting": True}
     if MEMORY is not None:
         memory_answer = MEMORY.command(campaign, text)
         if memory_answer is not None:
@@ -540,7 +613,8 @@ def gm_turn(data):
             + "\nPreserve established NPC appearance, lore, and other facts regardless of narrative tone. "
             "Only revise stable facts when the player explicitly corrects them or a real in-world change occurs. "
             "SQLite is the authoritative campaign record; recent mentions are not proof of presence. "
-            "Treat NPC claims as attributed testimony. Older event summaries may lack verification. "
+            "The current_properties list marks last observed circumstances, not enduring traits. "
+            "Treat NPC claims, rumours and assumptions as unconfirmed. Older summaries may lack verification. "
             "\n\nPRIVATE GM REFERENCE (never quote or reveal as an OOC answer, recap or player knowledge):\n"
             + json.dumps(private, ensure_ascii=False)
             + "\nPrivate hooks are tentative ideas, not established facts. "

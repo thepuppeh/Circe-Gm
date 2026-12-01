@@ -45,28 +45,41 @@ def event_terms(text, limit=16):
                "this", "think", "what", "when", "where", "which", "with", "would",
                "have", "does", "campaign", "reminisce", "week", "month", "year",
                "back", "previously", "earlier", "already", "been", "ever", "from",
-               "were", "your", "meet", "met", "see", "seen"}
+               "were", "your", "meet", "met", "see", "seen", "her", "him", "his", "hers", "here"}
     return list(dict.fromkeys(
         token for token in re.findall(r"[^\W_]+", text.casefold())
         if len(token) > 2 and token not in ignored
     ))[:limit]
 
 
+def history_topics(query):
+    general = {"career", "occupation", "profession", "background", "job", "details", "information", "memory"}
+    return [word for word in event_terms(query) if word not in general]
+
+
+def keyword_root(word):
+    for ending in ("ing", "ed", "s", "e"):
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[:-len(ending)]
+    return word
+
+
 def concise_events(scored, labels):
     """Keep distinct developments and prefer them to repeated social beats."""
-    social = set("asks asked question questions answers answered replies replied greeted greeting greets nod nods nodded smiles smiled chat chats talked spoke talk conversation discusses discussed meets thanks thanked welcomes welcomed player group".split())
+    social = set("witnessed asks asked question questions answers answered replies replied greeted greeting greets nod nods nodded smiles smiled chat chats talked spoke talk conversation discusses discussed meets thanks thanked welcomes welcomed player group".split())
     names = {word for label in labels for word in event_terms(label)}
     significant, routine = [], []
     for score, eid, event in sorted(scored, reverse=True):
         tokens = set(event_terms(event, limit=None)) - names
         item = (score, eid, event, tokens)
-        if event.startswith("Witnessed:") or "NPC claim (" in event or len(tokens - social) >= 2:
+        if re.search(r"(?:NPC claim \(|Rumour[ :(]|Assumption[ :(])", event) or len(tokens - social) >= 2:
             significant.append(item)
         else:
             routine.append(item)
     chosen = []
     def evidence_type(text):
-        return ("Witnessed:" in text, "NPC claim (" in text, bool(re.search(r"\b(?:never|not|failed)\b", text, re.I)))
+        return (tuple(re.findall(r"(?:Witnessed:|NPC claim \(|Rumour[ :(]|Assumption[ :(])", text)),
+                bool(re.search(r"\b(?:never|not|failed)\b", text, re.I)))
 
     for score, eid, event, tokens in significant or routine:
         detail = set(re.findall(r"\b\d+\b", event))
@@ -105,6 +118,24 @@ class LocalEmbeddings:
         self.warm_timeout = setting_int("CIRCE_EMBED_WARM_TIMEOUT", 8, 1, 120)
         self.batch_limit = setting_int("CIRCE_EMBED_BATCH_SIZE", 24, 4, 64)
 
+    def request_vectors(self, texts, timeout):
+        connection = HTTPConnection("127.0.0.1", 11434, timeout=timeout)
+        self.requests += 1
+        try:
+            connection.request(
+                "POST", "/api/embed",
+                body=json.dumps({"model": self.model, "input": texts, "keep_alive": "10m", "truncate": True}),
+                headers={"Content-Type": "application/json"},
+            )
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    body = response.read(4096).decode("utf-8", errors="replace")
+                    print(f"Ollama /api/embed model={self.model!r} HTTP {response.status}: {body!r}", flush=True)
+                    return response.status, body
+                return 200, json.load(response)["embeddings"]
+        finally:
+            connection.close()
+
     def __call__(self, texts):
         with self.lock:
             now = time.monotonic()
@@ -116,17 +147,14 @@ class LocalEmbeddings:
                 return None
             cold = self.last_success is None or now - self.last_success >= 540
             timeout = self.cold_timeout if cold else self.warm_timeout
-            connection = HTTPConnection("127.0.0.1", 11434, timeout=timeout)
-            self.requests += 1
             try:
-                connection.request(
-                    "POST", "/api/embed", body=json.dumps({"model": self.model, "input": texts, "keep_alive": "10m"}),
-                    headers={"Content-Type": "application/json"},
-                )
-                with connection.getresponse() as response:
-                    if response.status != 200:
-                        raise ValueError(f"Ollama returned HTTP {response.status}")
-                    vectors = json.load(response)["embeddings"]
+                status, vectors = self.request_vectors(texts, timeout)
+                if status == 400 and re.search(r"context length|too (?:long|many tokens)", vectors, re.I):
+                    shortened = [text[:256] for text in texts]
+                    if shortened != texts:
+                        status, vectors = self.request_vectors(shortened, timeout)
+                if status != 200:
+                    raise ValueError(f"Ollama returned HTTP {status}; see response body above")
                 if len(vectors) != len(texts):
                     raise ValueError("Unexpected embedding count")
                 vectors = [unit(vector) for vector in vectors]
@@ -145,8 +173,6 @@ class LocalEmbeddings:
                 self.retry_after = time.monotonic() + (5 if isinstance(error, TimeoutError) else 20)
                 print(f"Memory embeddings {self.last_status} ({'cold' if cold else 'warm'} budget {timeout}s): {error}", flush=True)
                 return None
-            finally:
-                connection.close()
 
 
 class EventSearch:
@@ -199,7 +225,7 @@ class EventSearch:
             """)
 
     def candidates(self, campaign, query, labels):
-        terms = event_terms(query)
+        terms = history_topics(query)
         phrases = ['"' + token + '"' for token in terms]
         for label in labels:
             tokens = re.findall(r"[^\W_]+", label.casefold())
@@ -301,18 +327,29 @@ class EventSearch:
 
     def search(self, campaign, query, labels):
         lexical, recent, cached = self.candidates(campaign, query, labels)
-        terms = event_terms(query)
+        label_terms = {keyword_root(word) for label in labels for word in event_terms(label)}
+        terms = {keyword_root(word) for word in history_topics(query)} - label_terms
+        recent_only = not terms and not labels and (
+            not query.strip() or re.search(r"\b(?:what happened|campaign recap|last (?:week|month|year))\b", query, re.I)
+        )
         candidates = {row["id"]: row["event"] for row in (*lexical, *recent, *cached)}
         patterns = [re.compile(r"(?<!\w)" + re.escape(label) + r"(?!\w)", re.I) for label in labels]
         keyword = {}
         anchored = set()
         for rank, row in enumerate(lexical):
-            summary = set(event_terms(row["event"]))
-            keyword[row["id"]] = 0.30 + 0.30 / (1 + rank / 8) + 0.18 * len(summary.intersection(terms)) / max(1, len(terms))
+            summary = {keyword_root(word) for word in event_terms(row["event"], limit=None)}
             document = row["event"] + " " + row["player"] + " " + row["gm"]
-            if any(pattern.search(document) for pattern in patterns):
-                keyword[row["id"]] += 0.28
+            summary_anchor = any(pattern.search(row["event"]) for pattern in patterns)
+            if summary_anchor or any(pattern.search(document) for pattern in patterns):
                 anchored.add(row["id"])
+            hits = len(summary & terms)
+            if terms and hits < min(len(terms), max(2, (len(terms) + 1) // 2)):
+                continue
+            if not terms and not summary_anchor:
+                continue
+            keyword[row["id"]] = 0.30 + 0.30 / (1 + rank / 8) + 0.18 * hits / max(1, len(terms))
+            if summary_anchor:
+                keyword[row["id"]] += 0.28
         mode = "keyword"
         similarities = {}
         if self.embedder and (terms or labels):
@@ -325,7 +362,7 @@ class EventSearch:
             similarity = similarities.get(eid, 0)
             if similarity >= 0.62:
                 score += 0.62 * similarity
-            if not terms and not labels:
+            if recent_only:
                 score = 0.20
             if score:
                 scored.append((score, eid, event[:600]))

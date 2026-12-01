@@ -110,6 +110,19 @@ Verify a test installation
   progress notification. Send another command while the portrait renders,
   then continue the conversation and check that the portrait is posted once.
   Toggle Automatic artwork in Foundry and verify that (render NAME) still works.
+- Verify memory extraction with (memory status), (memory conflicts), and
+  (history NAME). Try an explicit correction such as
+  (correct Alden: hair is auburn) on a disposable character record.
+
+The v10.1.0-dev.3 migration adds SQLite tables for source evidence,
+conflicts, and extraction failures. Existing facts, events, and transcripts
+keep their original values. Earlier summaries may lack provenance. Before
+an upgrade, stop the test bridge and take a consistent SQLite backup as
+described below. Use a copy of the campaign database to verify the upgrade.
+If extraction fails, check (memory status) and the bridge log. Use
+(memory retry) to queue pending exchanges for the current campaign, or
+restart the bridge to recover pending exchanges in all campaigns.
+Both methods retry the original saved messages.
 
 The bridge treats NPCs that already exist when the artwork schema is added
 as established. Their existing portraits stay reusable through names and
