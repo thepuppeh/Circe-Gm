@@ -21,6 +21,8 @@ ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
 BRIDGE_VERSION = "10.0.0"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
+PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
+LEGACY_VAULT = Path("C:/CirceVault")
 DEFAULT_LEWD = 20
 MEMORY = None
 LORE = None
@@ -648,22 +650,48 @@ class TesterHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def export_paths():
+    vault_setting = os.environ.get("CIRCE_OBSIDIAN_VAULT", "").strip()
+    if vault_setting:
+        vault = Path(vault_setting).expanduser()
+    else:
+        try:
+            config = json.loads(PATH_SETTINGS.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            vault = LEGACY_VAULT
+            if not all((vault / section).is_dir() for section in ("Player", "GM")):
+                raise OSError("Set CIRCE_OBSIDIAN_VAULT or configure obsidian_vault in " + str(PATH_SETTINGS))
+        except (OSError, ValueError) as error:
+            raise OSError(f"Could not read {PATH_SETTINGS}: {error}") from error
+        else:
+            vault_setting = config.get("obsidian_vault") if isinstance(config, dict) else None
+            if not isinstance(vault_setting, str) or not vault_setting.strip():
+                raise OSError(f"Set obsidian_vault to a non-empty path in {PATH_SETTINGS}")
+            vault = PATH_SETTINGS.parent / Path(vault_setting.strip()).expanduser()
+    player = os.environ.get("CIRCE_PLAYER_VAULT", "").strip()
+    gm = os.environ.get("CIRCE_GM_VAULT", "").strip()
+    player_vault = (Path(player).expanduser() if player else vault / "Player").resolve()
+    gm_vault = (Path(gm).expanduser() if gm else vault / "GM").resolve()
+    if not player_vault.is_dir() or not gm_vault.is_dir():
+        raise OSError(f"Obsidian export directories must exist. Player: {player_vault}; GM: {gm_vault}")
+    if player_vault == gm_vault or player_vault in gm_vault.parents or gm_vault in player_vault.parents:
+        raise OSError("Player and GM export directories must be separate, non-nested folders.")
+    return player_vault, gm_vault
+
+
 def main():
     global MEMORY, LORE
-    vault = Path(os.environ.get("CIRCE_OBSIDIAN_VAULT", "C:/CirceVault"))
-    if not vault.is_dir() or not (vault/"Player").is_dir() or not (vault/"GM").is_dir():
-        raise OSError("Obsidian vault not found or missing Player/GM: " + str(vault))
-    os.environ.setdefault("CIRCE_OBSIDIAN_VAULT", str(vault))
+    player_vault, gm_vault = export_paths()
     try:
         server=BridgeServer(ADDRESS,TesterHandler)
     except OSError as error:
         raise OSError("Port 38765 is already in use or unavailable. Close the old Circe bridge (not Ollama or ComfyUI), then restart. "+str(error)) from error
     with server:
-        MEMORY = CampaignMemory(player_vault=vault/"Player", gm_vault=vault/"GM")
+        MEMORY = CampaignMemory(player_vault=player_vault, gm_vault=gm_vault)
         MEMORY.recover(extract_memory)
         print(f"CIRCE GM v{BRIDGE_VERSION} - export-only Obsidian and selective memory routing", flush=True)
         try:
-            LORE= LoreLibrary(root=Path(__file__).resolve().parent.parent/"PDFs")
+            LORE = LoreLibrary()
             print(f"PDF library: {LORE.root}",flush=True)
             LORE.start()
         except Exception as error:

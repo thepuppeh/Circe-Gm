@@ -4,9 +4,9 @@ __pycache__/
 *.db
 *.db-*
 *.log
-.env
 circe-settings.json
 circe-art-settings.json
+circe-paths.json
 archived-notes/
 backups/
 PDFs/
@@ -30,6 +30,7 @@ build/
 dist/
 *.egg-info/
 venv/
+.env
 .env.*
 !.env.example
 .envrc
@@ -78,3 +79,13 @@ credentials.*
 *.pem
 *.pfx
 *.p12
+
+# Local deployment helper and IDE settings
+/Deploy-CirceAdapter.ps1
+.idea/
+.vscode/
+*.code-workspace
+*.swp
+*~
+Thumbs.db
+.DS_Store

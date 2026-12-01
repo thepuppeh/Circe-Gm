@@ -165,8 +165,8 @@ class CampaignMemory:
         self.base.mkdir(parents=True, exist_ok=True)
         self.db = self.base / "circe-campaign.sqlite3"
         vault = Path(os.environ.get("CIRCE_OBSIDIAN_VAULT", Path.home() / "Desktop" / "Circe"))
-        self.player = Path(player_vault or os.environ.get("CIRCE_PLAYER_VAULT", vault / "Player"))
-        self.gm = Path(gm_vault or os.environ.get("CIRCE_GM_VAULT", vault / "GM"))
+        self.player = Path(player_vault or os.environ.get("CIRCE_PLAYER_VAULT", "").strip() or vault / "Player")
+        self.gm = Path(gm_vault or os.environ.get("CIRCE_GM_VAULT", "").strip() or vault / "GM")
         self.link_prefix = self.player.name + "/" if self.player.parent.resolve() == self.gm.parent.resolve() else ""
         p, g = self.player.resolve(), self.gm.resolve()
         if p == g or p in g.parents or g in p.parents:

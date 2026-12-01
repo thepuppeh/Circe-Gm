@@ -88,7 +88,7 @@ def chunks(text):
 
 class LoreLibrary:
     def __init__(self, root=None, base=None):
-        self.root = Path(root or os.environ.get("CIRCE_PDF_FOLDER", DEFAULT_ROOT)).expanduser().resolve()
+        self.root = Path(root or os.environ.get("CIRCE_PDF_FOLDER", "").strip() or DEFAULT_ROOT).expanduser().resolve()
         self.base = Path(base or Path(__file__).resolve().parent)
         self.base.mkdir(parents=True, exist_ok=True)
         self.db = self.base / "circe-lore.sqlite3"

@@ -1,83 +1,41 @@
-# CIRCE GM
-Local-first AI gamemaster prototype for Pathfinder 2e, Foundry VTT, Ollama, ComfyUI and SQLite.
+# Circe GM
 
-## v10.0.0: memory foundation (first stage)
-- SQLite is the sole campaign-memory source; Obsidian is an export-only view.
-- Exact names and aliases select relevant entities; recent dialogue supplies scene context.
-- Recall keywords activate a bounded search of old event summaries. No vector/semantic search yet.
-- Unchanged generated notes are not rewritten; in-memory projection fingerprints skip unchanged entity rendering. New names/aliases can invalidate links, and the journal is still regenerated when contents change.
-- On startup an existing database receives a daily backup in backups/ before migration.
-- Stronger rule-adherence instructions are not yet a mechanical rules validator.
+Circe is a local AI gamemaster prototype for Pathfinder 2e. Foundry VTT supplies the character sheet and applies supported mechanical actions. The Python bridge coordinates narration through Ollama, stores campaign memory in SQLite, exports notes to Obsidian, and can retrieve passages from local PDFs or request illustrations from ComfyUI.
 
-The existing art, lore library, Foundry bridge protocol and campaign data formats remain compatible.
-This branch is NOT ready for public release: machine-specific defaults, model configuration, licensing review and complete integration tests remain outstanding.
-Do not commit campaign databases, Obsidian vaults, PDFs, generated artwork, credentials or model weights.
+Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure local paths, and check the bridge and Foundry connection. The project is still in development.
 
-## Local installation update
-See INSTALL.txt. Preserve all existing data. The included Foundry module and lore library are reference source; the existing installations need not be replaced.
+## Source layout
 
-## Tests
-Run `python -m unittest discover -s tests -v` from the repository root.
-Run `python -m compileall Python` for syntax checking.
-The tests use temporary databases and files; no local model is required.
+| Path | Responsibility |
+| --- | --- |
+| `Python/circe_bridge.py` | Loopback HTTP server, turn orchestration, narration, and dispatch |
+| `Python/pf2e_foundry.py` | PF2e prompt guidance, Foundry payloads, character commands, and routing for HP and potion actions |
+| `Python/campaign_memory.py` | SQLite campaign memory, selective recall, backups, and Obsidian exports |
+| `Python/lore_library.py` | Local Pathfinder PDF indexing and retrieval |
+| `Python/circe_art.py` | ComfyUI jobs and cached campaign artwork |
+| `Foundry/circe-pf2e-gm/` | Foundry module for PF2e chat, actor data, and supported potion changes |
+| `tests/` | Synthetic memory and adapter tests |
+
+The bridge selects `PF2eFoundryAdapter` in Python. Its contract covers adapter identity and guidance, payload validation, character context and commands, mechanical replies, direct actions, and logging. Keep ruleset-specific behavior there so narration, campaign memory, PDF retrieval, and art can stay independent of the adapter.
+
+SQLite holds authoritative campaign memory. Obsidian is an export view. Recent dialogue supplies scene context, exact names and aliases select relevant entities, and explicit recall searches bounded historical summaries. Foundry remains authoritative for actor state. PF2e prompt guidance does not implement deterministic rules validation.
+
+## Development
+
+From the repository root, run:
+
+```powershell
+python -m unittest discover -s tests -v
+python -m compileall -q Python
+node --check Foundry/circe-pf2e-gm/circe-gm.mjs
+```
+
+The Python tests use synthetic data and temporary databases. See [CONTRIBUTING.md](CONTRIBUTING.md) for compatibility checks, versioning, development snapshots, releases, and rollback. See [CHANGELOG.md](CHANGELOG.md) for the changes associated with each tag.
 
 ## Roadmap
-- [x] Local source version control
-- [x] Export-only Obsidian
-- [x] Skip unchanged note writes
-- [x] First-stage selective name and alias memory routing
-- [x] Explicit recall commands and route diagnostics
-- [x] Startup daily SQLite backup
-- [x] Synthetic retrieval test with 10,005 turns
-- [ ] Persistent structured scene state
-- [ ] Semantic retrieval, full-scale load testing and consolidation
-- [ ] Image aesthetic and identity refinement
-- [ ] Deterministic PF2e action validation with Foundry
-- [ ] World clock, NPC, settlement, faction, economy and event simulation
-- [ ] Public-ready configuration, documentation, license review and installer
 
-## Ruleset adapter
-
-The Python bridge selects PF2eFoundryAdapter in circe_bridge.py. The bridge
-owns HTTP, turn orchestration, narration, campaign context, PDF evidence
-retrieval, and art dispatch. CampaignMemory owns persistent campaign facts
-and Obsidian exports. circe_art owns image jobs and image files. These services
-do not import or call the ruleset adapter.
-
-pf2e_foundry.py owns PF2e guidance, the legacy and current Foundry character
-payload, sheet and inventory commands, and routing of existing HP and potion
-actions. The existing Foundry module reads PF2e actor data and applies supported
-potion changes. The request fields, response actions, and Foundry module files
-are unchanged. The PDF index still uses its existing PF2e/Golarion catalog.
-
-The adapter contract is the interface used by the bridge and exercised in
-tests/test_pf2e_foundry.py:
-
-- identity, setting_guidance and rules_guidance provide prompt fragments.
-- accepts_payload checks the required fields in the incoming Foundry packet.
-- character_command returns text for a handled command or None to continue.
-- character_context builds prompt context from the current character payload.
-- mechanical_reply returns a Foundry action response or None for narration.
-  It receives the bridge's chat function for the existing action classifier.
-- direct_action handles a direct ruleset request or returns None.
-- log_payload and log_character report adapter-specific request details.
-
-Keep character creation and advancement, checks, combat, spells, equipment,
-and progression inside ruleset code as those features grow. The current bridge
-supplies prompt guidance and sheet data for those mechanics. Foundry remains
-authoritative for the sheet and supported state changes. A second adapter can
-reuse the campaign, narration, and art services when needed. Adapter selection
-is a single Python assignment today.
-
-### Testing and deployment
-
-This adapter change is in the development checkout. Run the tests above and
-check the Foundry client syntax with
-`node --check Foundry/circe-pf2e-gm/circe-gm.mjs`.
-The historical INSTALL.txt describes the older v10.0.0 ZIP.
-For a future in-place adapter deployment, close the bridge, save a rollback
-copy of the live circe_bridge.py, then deploy the new circe_bridge.py and
-pf2e_foundry.py together in the existing Python directory. Restart with the
-existing launcher, refresh Foundry, and try (character sheet), (my inventory),
-(memory status), and an ordinary narrated turn. Test potion consumption on a
-disposable actor because it can change Foundry state.
+- Persistent structured scene state, semantic retrieval, and full-scale memory load testing and consolidation
+- Illustration quality and character identity consistency
+- Deterministic PF2e action validation with Foundry
+- World clock and simulation for NPCs, settlements, factions, economies, and events
+- Public release preparation, licensing review, and an installer
