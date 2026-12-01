@@ -2,16 +2,17 @@
 import json
 import os
 import re
-import uuid
 import time
 import socket
+import sqlite3
 import threading
 from pathlib import Path
 from datetime import datetime
 from urllib.request import Request, urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write
-from lore_library import LoreLibrary, terms
+from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write, render_recollection
+from lore_library import LoreLibrary, passage_match, terms
+from memory_retrieval import budget, fit, setting_int, size
 import circe_art
 from pf2e_foundry import PF2eFoundryAdapter
 
@@ -26,7 +27,7 @@ LEGACY_VAULT = Path("C:/CirceVault")
 DEFAULT_LEWD = 20
 MEMORY = None
 LORE = None
-ART_JOBS = {}
+ARTWORK = circe_art.AutomaticArtwork()
 PDF_CACHE = {}
 PDF_CACHE_TTL = 1800
 
@@ -193,7 +194,7 @@ Return a complete JSON object, with no markdown and no commentary.
 Use this shorter example shape (the names and values below are placeholders):
 {"entities":[{"name":"Example","category":"npc","importance":"significant","relevance":"direct","evidence":"EXACT latest exchange quote","aliases":[],
 "stable":{"hair":"brown"},"current":{"clothing":"blue coat"},
-"connections":[]}],"event":"","private_hook":""}
+"connections":[]}],"event":"","event_evidence":"","claims":[],"private_hook":""}
 Use at most three significant entities and at most eight relevant facts each.
 Categories: npc, location, faction, quest, lore, event.
 Stable and current are objects of short property-name to string value pairs.
@@ -228,7 +229,8 @@ def convert_compact_memory(data):
                          "importance":raw.get("importance","significant"),
                          "relevance":raw.get("relevance","background"),"evidence":raw.get("evidence",""),
                          "aliases":raw.get("aliases",[]),"connections":raw.get("connections",[]),"facts":facts})
-    return {"entities":entities,"event":data["event"],"private_hook":data["private_hook"]}
+    return {"entities": entities, "event": data["event"], "private_hook": data["private_hook"],
+            "event_evidence": data.get("event_evidence", ""), "claims": data.get("claims", [])}
 
 def extract_memory(system, text, schema):
     # Use a larger context and switch away from the nested schema if it
@@ -253,20 +255,14 @@ def extract_memory(system, text, schema):
 
 def source_snippet(passage, query):
     """Select a short verbatim span from the local retrieved passage."""
-    text = " ".join(str(passage).split())
-    words = text.split()
-    if len(words) <= 38:
-        return text
-    query_terms = set(terms(query, 20))
-    best_index, best_score = 0, -1
-    for start in range(0, len(words), 9):
-        window = words[start:start+38]
-        if len(window) < 20:
-            continue
-        score = len(query_terms.intersection(terms(" ".join(window), 100)))
-        if score > best_score:
-            best_index, best_score = start, score
-    end = min(len(words), best_index+38)
+    words = str(passage).split()
+    word_limit = setting_int("CIRCE_PDF_EXCERPT_WORDS", 38, 8, 160)
+    if len(words) <= word_limit:
+        return " ".join(words)
+    query_terms = terms(query, 20)
+    best_index = max(range(len(words) - word_limit + 1),
+                     key=lambda start: passage_match(" ".join(words[start:start+word_limit]), query_terms))
+    end = best_index + word_limit
     return ("… " if best_index else "") + " ".join(words[best_index:end]) + (" …" if end < len(words) else "")
 
 
@@ -335,34 +331,35 @@ def save_pdf_evidence(campaign, query, evidence, *, lookup=False):
     return True
 
 
-def pdf_query(text, is_ooc, public):
-    """Only look up an explicitly requested rule/lore topic or new destination.
-    Never use previous conversation as an automatic PDF search query."""
+def pdf_query(text, is_ooc, public, *, campaign=None):
+    """Use only the current utterance to route automatic published lookup."""
     q = text.strip().strip("()").strip()
     lower = q.casefold()
-    if re.search(r"\b(?:official|canon|lore|rulebook|rules?|mechanics?|pathfinder|golarion|according to the books)\b", lower):
+    if re.search(r"\b(?:canon|rulebook|pathfinder|golarion|according to the books|"
+                 r"official (?:rules?|lore|sources?|mechanics?|setting))\b", lower):
         return q
-    if public.get("retrieval_mode") == "recollection" and public.get("established_entities"):
+    if public.get("retrieval_mode") == "recollection":
         return None
-    if is_ooc:
-        # Descriptions of already established local NPCs are campaign memory.
-        for entity in public.get("established_entities", []):
-            if entity.get("category") != "npc":
-                continue
-            for name in [entity.get("name",""), *entity.get("aliases",[])]:
-                if name and re.search(r"(?<!\w)"+re.escape(name.casefold())+r"(?!\w)",lower):
-                    return None
-        if re.search(r"\b(?:describe|explain|tell me about|what (?:is|are|does|was)|who (?:is|are|was)|where is|how (?:does|do|many|much)|history of|information on|look up)\b",lower):
-            # Purely hypothetical player feelings, OOC formatting, and local
-            # generic NPC descriptions should never trigger published retrieval.
-            if re.search(r"\b(?:feel|feels|would i|my character|this girl|this woman|this man|the barmaid|the tavern keeper|format|narration)\b",lower):
-                return None
+    if re.search(r"\b(?:saving throw|skill check|action economy|counteract)\b", lower) and (
+        is_ooc or re.search(r"\b(?:how|what|which|explain)\b", lower)
+    ):
+        return q
+    if re.search(r"\b(?:what (?:is|are) the (?:dc|damage|range|rules?)|"
+                 r"(?:explain|look up) (?:the )?(?:rules?|lore|mechanics?))\b", lower):
+        if is_ooc or re.search(r"\b(?:dc|rules?|lore|mechanics?)\b", lower):
             return q
+    if any(
+        name and re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", lower)
+        for entity in public.get("established_entities", [])
+        for name in [entity["name"], *entity["aliases"]]
+    ):
         return None
-    # Travel to a specifically named place, or a targeted mechanical question.
-    if re.search(r"\b(?:i (?:enter|arrive in|travel to|head to|go to)\s+[A-Z][\w'-]+)\b", q):
-        return q
-    if re.search(r"\b(?:how (?:do|does|can) (?:i|it|this)|what (?:is|are) the (?:dc|damage|range|rules?|effect)|saving throw|skill check)\b",lower):
+    journey = re.search(r"\b[Ii] (?:enter|arrive in|travel to|head to|go to)\s+"
+                        r"((?:[A-Z][\w'-]*\s+)*[A-Z][\w'-]*)", q)
+    if journey and journey[1] not in {"A", "An", "The", "My", "Your", "This", "That"}:
+        if campaign is None or MEMORY is None or not MEMORY.matching_ids(campaign, journey[1], 1, "location"):
+            return q
+    if is_ooc and re.search(r"\b(?:history of|lore about|look up)\b", lower):
         return q
     return None
 
@@ -384,6 +381,98 @@ def cached_pdf_search(query):
     return hits
 
 
+def limited_pdf_hits(hits, limit, *, public=False):
+    selected = []
+    for hit in hits:
+        entry = {key: value for key, value in hit.items() if key != "score"}
+        if public:
+            entry["source_id"] = f"R{len(selected) + 1}"
+        passage = entry.pop("passage")
+        allowed = min(1300, len(passage), limit - size(selected) - size({**entry, "passage": ""}) - 2)
+        while allowed >= min(40, len(passage)):
+            entry["passage"] = passage[:allowed]
+            overflow = size(selected + [entry]) - limit
+            if overflow <= 0:
+                selected.append(entry)
+                break
+            allowed -= overflow
+    return selected
+
+
+def append_route(campaign, source, chars, started, scores=(), *, reset=False):
+    if MEMORY is None:
+        return
+    if reset:
+        MEMORY.last_route[campaign] = {"mode": "manual", "sources": [], "scores": [], "context_chars": 0}
+    route = MEMORY.last_route[campaign]
+    if source and source not in route["sources"]:
+        route["sources"].append(source)
+    route["scores"].extend(scores)
+    route["context_chars"] += chars
+    route["ms"] = round((time.perf_counter() - started) * 1000, 1)
+
+
+def manual_retrieval(campaign, text, data):
+    history_suffix = re.fullmatch(r"\(\s*history\s*\)\s+([^()]+)", text, re.I)
+    match = re.fullmatch(r"\(\s*(pdf|character|history|location|sheet)(?:\s+([^()]+?))?\s*\)", text, re.I)
+    if history_suffix:
+        command, topic = "history", history_suffix[1].strip()
+    elif match:
+        command, topic = match[1].casefold(), (match[2] or "").strip()
+    else:
+        return None
+    if (command == "sheet" and topic) or (command == "character" and topic.casefold() in {"sheet", "status"}):
+        return None
+    if command == "pdf" and re.match(r"^(?:status$|search\b)", topic, re.I):
+        return None
+    started = time.perf_counter()
+    if command == "sheet":
+        answer = RULESET.character_command("(character sheet)", data)
+        append_route(campaign, "Foundry sheet" if answer else None, len(answer or ""), started, reset=True)
+        return answer or "Live character sheet unavailable. Bind a PF2e character in Foundry."
+    if command == "pdf":
+        if LORE is None:
+            append_route(campaign, None, 0, started, reset=True)
+            return "The local PDF library is unavailable."
+        if not topic:
+            recent = MEMORY.recent(campaign, data.get("history")) if MEMORY is not None else []
+            topic = next((turn["player"] for turn in reversed(recent) if pdf_query(turn["player"], True, {})), "")
+        if not topic:
+            append_route(campaign, None, 0, started, reset=True)
+            return LORE.status() + "\nUse (pdf TOPIC) to retrieve a specific published reference."
+        try:
+            hits = cached_pdf_search(topic)
+            evidence = make_evidence(hits, topic)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            print(f"PDF retrieval failed: {error}", flush=True)
+            append_route(campaign, None, 0, started, reset=True)
+            return "The local PDF lookup failed. Check (pdf status) and the bridge log."
+        lines = [f"- {ref['book']}, p. {ref['pdf_page']}: {ref['excerpt']}" for ref in evidence]
+        shown = fit(lines, budget("CIRCE_PDF_CONTEXT_CHARS", 4200))
+        scores = [{"source": "public PDFs", "score": hit.get("score"), "page": hit["pdf_page"]}
+                  for ref, line in zip(evidence, lines) if line in shown for hit in hits
+                  if (hit["book"], hit["pdf_page"]) == (ref["book"], ref["pdf_page"])]
+        append_route(campaign, "public PDFs" if shown else None, size(shown), started, scores, reset=True)
+        return "\n".join(shown) if shown else "No matching public PDF passages found. Check (pdf status)."
+    if MEMORY is None:
+        if command == "character" and not topic:
+            return RULESET.character_command("(character sheet)", data) or "Campaign memory is unavailable."
+        return "Campaign memory is unavailable."
+    source = "npc" if command == "character" else command
+    public, _, _ = MEMORY.context(campaign, topic, data.get("history"), source=source)
+    if command == "history":
+        return render_recollection(public, topic) or "No matching campaign memory found."
+    lines = [entity["name"] + ": " + ("; ".join(k.replace("_", " ") + ": " + v
+             for k, v in entity["facts"].items()) or "No further facts recorded.")
+             for entity in public["established_entities"]]
+    if not lines and command == "character" and not topic:
+        answer = RULESET.character_command("(character sheet)", data)
+        if answer:
+            append_route(campaign, "Foundry sheet", len(answer), started, reset=True)
+            return answer
+    return "\n".join(lines) if lines else f"No matching campaign {command} found."
+
+
 def gm_turn(data):
     text = data["text"].strip()
     campaign = str(data.get("campaign") or "default")[:120]
@@ -392,6 +481,9 @@ def gm_turn(data):
         if re.fullmatch(r"\(\s*render\s+status\s*\)",text,re.I):
             render_answer["text"] += "\nFoundry module: " + str(data.get("clientVersion") or "not reporting version; install the v9.1 Foundry files.")
         return render_answer
+    manual = manual_retrieval(campaign, text, data)
+    if manual is not None:
+        return {"action": "reply", "text": manual, "setting": True}
     character_answer = RULESET.character_command(text, data)
     if character_answer is not None:
         return {"action": "reply", "text": character_answer, "setting": True}
@@ -425,24 +517,30 @@ def gm_turn(data):
             return {"action": "reply", "text": memory_answer, "setting": True}
     is_ooc = bool(re.fullmatch(r"\([\s\S]+\)", text))
     system_prompt = GM_PROMPT + "\n\n" + tone_prompt(get_lewd())
-    system_prompt += RULESET.character_context(data)
     if is_ooc:
-        system_prompt += "\n\n" + OOC_PROMPT
         print("Out-of-character instruction detected.", flush=True)
     else:
         mechanical_reply = RULESET.mechanical_reply(text, chat)
         if mechanical_reply is not None:
             return mechanical_reply
-    history = data.get("history", [])
+    retrieval_started = time.perf_counter()
+    character_state = RULESET.character_state(data, text, budget("CIRCE_SHEET_CONTEXT_CHARS", 5200), scene=True)
+    system_prompt += RULESET.character_prompt(character_state)
+    if is_ooc:
+        system_prompt += "\n\n" + OOC_PROMPT
+    history = data.get("history", []) or []
     public = {}
     if MEMORY is not None:
         public, private, history = MEMORY.context(campaign, text, history)
+        append_route(campaign, "Foundry sheet" if isinstance(data.get("character"), dict) else "Foundry actor",
+                     size(character_state), retrieval_started)
         system_prompt += (
             "\n\nESTABLISHED PUBLIC CAMPAIGN MEMORY (authoritative over contradictory past narration):\n"
             + json.dumps(public, ensure_ascii=False)
             + "\nPreserve established NPC appearance, lore, and other facts regardless of narrative tone. "
             "Only revise stable facts when the player explicitly corrects them or a real in-world change occurs. "
             "SQLite is the authoritative campaign record; recent mentions are not proof of presence. "
+            "Treat NPC claims as attributed testimony. Older event summaries may lack verification. "
             "\n\nPRIVATE GM REFERENCE (never quote or reveal as an OOC answer, recap or player knowledge):\n"
             + json.dumps(private, ensure_ascii=False)
             + "\nPrivate hooks are tentative ideas, not established facts. "
@@ -450,18 +548,29 @@ def gm_turn(data):
             "Never directly expose private notes or unpublished plans, even in OOC mode."
         )
     published = []
-    reference_query = pdf_query(text,is_ooc,public)
+    secret = []
+    reference_query = pdf_query(text, is_ooc, public, campaign=campaign)
     if LORE is not None and reference_query:
         try:
-            published = cached_pdf_search(reference_query)
+            hits = cached_pdf_search(reference_query)
             active_adventure = os.environ.get("CIRCE_ACTIVE_ADVENTURE", "").strip()
-            secret = LORE.search(reference_query,private=True,limit=2,adventure=active_adventure) if active_adventure else []
+            pdf_budget = budget("CIRCE_PDF_CONTEXT_CHARS", 4200)
+            if active_adventure:
+                try:
+                    secret = limited_pdf_hits(
+                        LORE.search(reference_query, private=True, limit=2, adventure=active_adventure), pdf_budget // 3
+                    )
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    print(f"Private PDF retrieval failed: {error}", flush=True)
+            published = limited_pdf_hits(hits, pdf_budget - size(secret), public=True)
             if published:
-                published = [dict(h,source_id=f"R{i}",passage=h["passage"][:1300]) for i,h in enumerate(published,1)]
-                limited = published
+                scores = [{"source": "public PDFs", "score": hit.get("score"), "page": hit["pdf_page"]}
+                          for entry in published for hit in hits
+                          if (entry["book"], entry["pdf_page"]) == (hit["book"], hit["pdf_page"])]
+                append_route(campaign, "public PDFs", size(published), retrieval_started, scores)
                 system_prompt += (
                     "\n\nPUBLISHED PATHFINDER REFERENCES (retrieved from owned local PDFs):\n"
-                    + json.dumps(limited,ensure_ascii=False)
+                    + json.dumps(published,ensure_ascii=False)
                     + "\nUse these references for official lore and rules. Do not invent official canon. "
                     "Prefer remastered rules and relevant errata to older rules. "
                     "Keep local campaign events separate from published canon. "
@@ -474,16 +583,24 @@ def gm_turn(data):
                     "listing ONLY the public reference IDs whose facts you actually relied on. "
                     "If you used none, write [[SOURCES:NONE]]. Do not invent IDs and do not cite private material."
                 )
+                history_before_pdf = history
                 history = history[-3:]
+                if MEMORY is not None:
+                    MEMORY.last_route[campaign]["context_chars"] -= size(history_before_pdf) - size(history)
                 print("PDF references:", ", ".join(f"{h['book']} p.{h['pdf_page']}" for h in published),flush=True)
             else:
                 system_prompt += "\nNo relevant published PDF passages were retrieved. Do not present invented world lore as official Pathfinder canon. You may create original local characters and events consistent with the existing campaign."
             if secret:
+                append_route(campaign, "private adventure PDFs", size(secret), retrieval_started)
                 system_prompt += "\n\nPRIVATE ADVENTURE REFERENCES (do not expose through recap or OOC answers):\n" + json.dumps(secret,ensure_ascii=False) + "\nUse only when appropriate through in-world discovery."
         except Exception as error:
             print(f"PDF retrieval failed: {error}",flush=True)
     if not reference_query:
         print("PDF lookup skipped (ordinary scene).",flush=True)
+    append_route(campaign, None, 0, retrieval_started)
+    if MEMORY is not None:
+        MEMORY.last_route[campaign]["pdf"] = ("matched" if published else "no public matches") if reference_query and LORE else "skipped"
+        print("Memory route:", MEMORY.last_route[campaign], flush=True)
     reply = chat(
         "circe-rp", system_prompt, text, history=history, timeout=120,
         options={"num_predict": 700, "num_ctx": 8192, "temperature": 0.8,
@@ -492,9 +609,10 @@ def gm_turn(data):
     reply, evidence = extract_source_markers(reply, published, text)
     if not reply:
         raise ValueError("Empty GM response")
+    turn_id = None
     if MEMORY is not None:
         try:
-            MEMORY.record(campaign, text, reply, extract_memory)
+            turn_id = MEMORY.record(campaign, text, reply, extract_memory)
         except Exception as error:
             print(f"Could not save campaign memory: {error}", flush=True)
     try:
@@ -502,12 +620,10 @@ def gm_turn(data):
     except (OSError, UnicodeError) as error:
         print(f"Could not save PDF evidence: {error}", flush=True)
     result = {"action": "reply", "text": reply}
-    if not is_ooc and MEMORY is not None and circe_art.auto_enabled():
-        job_id = uuid.uuid4().hex
-        ART_JOBS.clear()
-        ART_JOBS[job_id] = (campaign, text, reply, history)
-        result["art_job"] = job_id
-        print("Auto-art job ready; waiting for Foundry to request it.",flush=True)
+    if turn_id and not is_ooc and data.get("autoArtwork") is not False and circe_art.auto_enabled():
+        job_id = ARTWORK.submit(MEMORY, campaign, turn_id, text, reply, history, chat)
+        if job_id:
+            result["art_job"] = job_id
     return result
 
 
@@ -583,34 +699,34 @@ class TesterHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return self.send_error(403)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 131072 or self.headers.get_content_type() != "application/json":
+                return self.send_error(400)
+            data = json.loads(self.rfile.read(length))
+            if not RULESET.accepts_payload(data):
+                return self.send_error(400)
+        except (ValueError, UnicodeError):
+            return self.send_error(400)
+        if data.get("action") == "auto-art":
+            campaign = str(data.get("campaign") or "default")[:120]
+            try:
+                result = ARTWORK.poll(campaign, data.get("job_id"))
+                return self.send_result(result) if result is not None else self.reply()
+            except (BrokenPipeError, ConnectionResetError):
+                return
         if not self.server.command_lock.acquire(blocking=False):
-            body=json.dumps({"action":"reply","text":"Circe is still working on an earlier request. Check the bridge console.","setting":True}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Access-Control-Allow-Origin",self.headers["Origin"])
-            self.send_header("Content-Type","application/json")
-            self.send_header("Content-Length",str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
+            return self.send_result({"action":"reply","text":"Circe is still working on an earlier request. Check the bridge console.","setting":True})
         self.server.active_action="receiving"
         try:
-            self.process_post()
+            self.process_post(data)
         except (BrokenPipeError,ConnectionResetError):
             print("Foundry disconnected before the response arrived.",flush=True)
         finally:
             self.server.active_action=""
             self.server.command_lock.release()
 
-    def process_post(self):
-        try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 131072 or self.headers.get_content_type() != "application/json":
-                return self.send_error(400)
-            data = json.loads(self.rfile.read(size))
-            if not RULESET.accepts_payload(data):
-                return self.send_error(400)
-        except (ValueError, UnicodeError):
-            return self.send_error(400)
+    def process_post(self, data):
         RULESET.log_payload(data)
         action = data.get("action", self.server.action)
         self.server.active_action = str(action)[:40]
@@ -626,21 +742,13 @@ class TesterHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError, KeyError) as error:
                 print(f"Ollama could not finish the GM turn: {error}", flush=True)
                 result = {"action": "reply", "text": "The local GM could not finish this turn. Check the bridge window and that Ollama is running."}
-        elif action == "auto-art":
-            print("Foundry requested automatic illustration.",flush=True)
-            job_id=data.get("job_id")
-            job=ART_JOBS.pop(job_id,None) if isinstance(job_id,str) else None
-            if job is None or job[0] != str(data.get("campaign") or "default")[:120]:
-                return self.reply()
-            try:
-                result=circe_art.auto_art(MEMORY,*job,chat)
-            except (OSError,ValueError,KeyError,TypeError) as error:
-                print("Automatic illustration skipped:",error,flush=True)
-                result={"action":"reply","text":"","setting":True,"art_error":"Automatic illustration failed. Check ComfyUI and the Python window."}
         else:
             result = RULESET.direct_action(action)
             if result is None:
                 return self.reply()
+        return self.send_result(result)
+
+    def send_result(self, result):
         body = json.dumps(result).encode("utf-8")
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])

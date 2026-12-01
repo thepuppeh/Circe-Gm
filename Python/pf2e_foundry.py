@@ -1,6 +1,7 @@
 """Pathfinder 2e mechanics at the existing Foundry bridge boundary."""
 import json
 import re
+from memory_retrieval import event_terms, size
 
 
 class PF2eFoundryAdapter:
@@ -73,10 +74,66 @@ Hypothetical questions are not actual actions or changes to state.
             return "\n".join(lines)
         return None
 
-    def character_context(self, data):
+    def character_state(self, data, text="", limit=None, *, scene=False):
         character_state = {key: data.get(key) for key in ("actor", "hp", "maxHp", "potions")}
-        if isinstance(data.get("character"),dict):
-            character_state["live_foundry_sheet"] = data["character"]
+        if limit is not None and size(character_state) > limit:
+            character_state.pop("actor")
+            for key in ("potions", "maxHp", "hp"):
+                if size(character_state) <= limit:
+                    break
+                character_state.pop(key)
+        sheet = data.get("character")
+        if not isinstance(sheet, dict):
+            return character_state
+        terms = set(event_terms(text))
+        if scene and not re.search(
+            r"\b(?:attack|strike|cast|prepare|equip|draw|wield|check|roll|saves?|skill|combat|"
+            r"spell\w*|feat\w*|inventory|equipment|weapon\w*|armor|currency|coins?|languages?|"
+            r"stat\w*|damage|heal\w*|ability|abilities|what can i (?:do|use))\b", text, re.I
+        ):
+            optional = {"inventory", "spells", "spellcasting", "feats", "currency", "skills"}
+            sheet = {key: value for key, value in sheet.items() if key not in optional or terms.intersection(
+                event_terms(key + " " + json.dumps(value, ensure_ascii=False), limit=None)
+            )}
+        character_state["live_foundry_sheet"] = sheet
+        if limit is None or size(character_state) <= limit:
+            return character_state
+        selected = {}
+        character_state["live_foundry_sheet"] = selected
+        priority = ("name", "level", "class", "ancestry", "heritage", "hp", "ac")
+        scores = {
+            key: len(terms.intersection(event_terms(key + " " + json.dumps(value, ensure_ascii=False), limit=None)))
+            for key, value in sheet.items()
+        }
+        fields = sorted(sheet, key=lambda key: (key not in priority, -scores[key], isinstance(sheet[key], list)))
+        for key in fields:
+            value = sheet[key]
+            selected[key] = value
+            if size(character_state) <= limit:
+                continue
+            if isinstance(value, list):
+                ordered = sorted(value, key=lambda entry: len(terms.intersection(
+                    event_terms(json.dumps(entry, ensure_ascii=False))
+                )), reverse=True)
+                entries = []
+                selected[key] = entries
+                remaining = limit - size(character_state)
+                for entry in ordered:
+                    cost = size(entry) + (2 if entries else 0)
+                    if cost <= remaining:
+                        entries.append(entry)
+                        remaining -= cost
+                if entries:
+                    continue
+            del selected[key]
+        if size(character_state) > limit:
+            del character_state["live_foundry_sheet"]
+        return character_state
+
+    def character_context(self, data, text="", limit=None):
+        return self.character_prompt(self.character_state(data, text, limit))
+
+    def character_prompt(self, character_state):
         context = "\n\nCURRENT CHARACTER STATE (authoritative):\n" + json.dumps(character_state,ensure_ascii=False)
         context += "\nThe live Foundry sheet overrides all past descriptions and guesses about the player character. Do not invent missing character details. The old potion tester is not the player character. Use actual stats, equipment, ancestry, class, skills and spells when relevant."
         return context

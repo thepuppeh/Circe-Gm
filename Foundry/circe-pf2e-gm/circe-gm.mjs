@@ -15,6 +15,10 @@ Hooks.once("init", () => {
     });
     game.settings.register(MODULE_ID,"directChat",{name:"Direct Circe chat",scope:"world",config:true,type:Boolean,default:true});
     game.settings.register(MODULE_ID,"pdfEvidence",{name:"Show PDF evidence",scope:"world",config:true,type:Boolean,default:true});
+    game.settings.register(MODULE_ID,"automaticArtwork",{
+        name:"Automatic artwork", hint:"Generate a portrait at a first meaningful encounter. Manual renders stay available.",
+        scope:"world", config:true, type:Boolean, default:true,
+    });
 });
 
 Hooks.once("ready", () => {
@@ -383,17 +387,54 @@ function artHTML(path) {
     return '<p><img src="'+escapeChat(url)+'" alt="Circe illustration" style="max-width:100%;height:auto;"></p>';
 }
 
+async function watchPortrait(url, campaign, snapshot, jobId, actor) {
+    let announced = false;
+    const deadline = Date.now() + 465000;
+    try {
+        while (Date.now() < deadline && game.world?.id === campaign && game.settings.get(MODULE_ID,"automaticArtwork")) {
+            const response = await fetch(url, {
+                method:"POST", headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({actor:snapshot.actor,hp:snapshot.hp,maxHp:snapshot.maxHp,potions:snapshot.potions,
+                    campaign,action:"auto-art",job_id:jobId}),
+                signal: AbortSignal.timeout(6000),
+            });
+            if (!response.ok || response.status === 204) return;
+            const art = await response.json();
+            if (game.world?.id !== campaign || !game.settings.get(MODULE_ID,"automaticArtwork")) return;
+            const name = art.portrait_name ?? (art.image ? art.text : null);
+            if (!announced && typeof name === "string" && name) {
+                ui.notifications.info("Generating portrait of " + name + "...");
+                announced = true;
+            }
+            if (art.art_state === "pending" || art.art_state === "rendering") {
+                await new Promise(resolve => setTimeout(resolve, 1250));
+                continue;
+            }
+            const html = artHTML(art.image);
+            if (html) await say("<p>"+escapeChat(String(art.text ?? "Illustration"))+"</p>"+html,actor);
+            else if (art.art_error && announced) ui.notifications.warn(art.art_error);
+            return;
+        }
+        if (announced && Date.now() >= deadline) ui.notifications.warn("Portrait timed out. Use (render NAME) to retry.");
+    } catch (error) {
+        if (announced) ui.notifications.warn("The automatic portrait could not be retrieved.");
+        console.warn("Circe automatic illustration skipped", error);
+    }
+}
+
 async function sendToPython(action, text) {
     const actor = getActiveActor();
     const snapshot = testerSnapshot(actor);
     const history = action === "gm" ? (actor.getFlag(MODULE_ID, "dialogue") ?? actor.flags?.[LEGACY_MODULE_ID]?.dialogue ?? []) : undefined;
     const url = "http://127.0.0.1:38765/tester";
+    const campaign = game.world?.id;
+    const autoArtwork = game.settings.get(MODULE_ID, "automaticArtwork");
     let response;
     try {
         response = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...snapshot, campaign: game.world?.id, clientVersion:"9.1.0", action, text, history }),
+            body: JSON.stringify({ ...snapshot, campaign, clientVersion:"9.1.0", action, text, history, autoArtwork }),
             signal: AbortSignal.timeout(action === "gm" ? (/^\(\s*render\s+/i.test(text ?? "") ? 360000 : 190000) : 5000),
         });
     } catch {
@@ -420,23 +461,8 @@ async function sendToPython(action, text) {
                 player: text.slice(0, 1500), gm: request.text.slice(0, 1500),
             }].slice(-4));
         }
-        if (typeof request.art_job === "string" && /^[a-f0-9]{32}$/.test(request.art_job)) {
-            // Narration is posted before requesting the optional image.
-            try {
-                const artResponse=await fetch(url, {
-                    method:"POST",headers:{"Content-Type":"application/json"},
-                    body:JSON.stringify({...snapshot, campaign:game.world?.id, clientVersion:"9.1.0", action:"auto-art",job_id:request.art_job}),
-                    signal:AbortSignal.timeout(390000),
-                });
-                if (artResponse.ok && artResponse.status !== 204) {
-                    const art=await artResponse.json();
-                    const html=artHTML(art.image);
-                    if (html) await say("<p>"+escapeChat(String(art.text ?? "Illustration"))+"</p>"+html,actor);
-                    else if (art.art_error) console.warn("Circe:",art.art_error);
-                }
-            } catch (error) {
-                console.warn("Circe automatic illustration skipped",error);
-            }
+        if (autoArtwork && typeof request.art_job === "string" && /^[a-f0-9]{32}$/.test(request.art_job)) {
+            void watchPortrait(url, campaign, snapshot, request.art_job, actor);
         }
         return;
     }

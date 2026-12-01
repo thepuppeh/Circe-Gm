@@ -18,7 +18,7 @@ see feel know tell ask describe explain go going come going want try
 about around through over under again more less some any all there here
 character player gm circe campaign game room woman man person people
 now just next then very thing things something anything well like
-pathfinder pf2e pdf rule lore source book""".split())
+pathfinder pf2e pdf rule rules rulebook lore source sources book official canon reference references""".split())
 
 RULES = (
     "player core", "gm core", "game mastery guide", "gamemastery guide",
@@ -71,6 +71,35 @@ def terms(text, limit=16):
         if len(token) > 2 and not token.isnumeric() and token not in STOP and token not in result:
             result.append(token)
     return result[:limit]
+
+
+def matching_term(word):
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+def passage_match(text, query_terms):
+    """Score direct coverage and contiguous phrases in the actual passage."""
+    focus = [matching_term(word) for word in query_terms]
+    wanted = set(focus)
+    tokens = [matching_term(word) for word in normalized(text).split() if word not in STOP]
+    found = set(tokens) & wanted
+    phrase_hits = 0
+    if len(focus) > 1:
+        pairs = set(zip(focus, focus[1:]))
+        phrase_hits = len(pairs.intersection(zip(tokens, tokens[1:])))
+    nearest = {word: -len(tokens) for word in wanted}
+    narrowest = len(tokens) + 1
+    for pos, word in enumerate(tokens):
+        if word in found:
+            nearest[word] = pos
+            if len(found) > 1:
+                narrowest = min(narrowest, pos - min(nearest[key] for key in found) + 1)
+    proximity = len(found) / narrowest if len(found) > 1 else 0
+    return len(found), phrase_hits, proximity
 
 
 def chunks(text):
@@ -242,29 +271,39 @@ class LoreLibrary:
             return []  # adventure sources require an explicitly selected adventure
         # Query constructed from escaped individual words; never arbitrary FTS syntax.
         expression = " OR ".join('"' + word + '"' for word in all_terms)
-        with self.connect() as db:
-            rows = db.execute(f"""SELECT b.title,b.category,p.page,p.body,bm25(lore_fts,0.10,1.0) AS rank
+        sql = f"""SELECT p.id,b.title,b.category,p.page,p.body,bm25(lore_fts,0.10,1.0) AS rank
                 FROM lore_fts JOIN passages p ON p.id=lore_fts.rowid
                 JOIN books b ON b.id=p.book_id
                 WHERE lore_fts MATCH ? AND b.active=1 AND b.category IN ({marks})
                 AND (? IS NULL OR instr(lower(b.title),lower(?))>0)
-                ORDER BY rank LIMIT 60""", (expression,*allowed,adventure,adventure)).fetchall()
+                ORDER BY rank LIMIT 80"""
+        with self.connect() as db:
+            expressions = [expression]
+            if len(direct) > 1:
+                expressions.insert(0, " AND ".join('"' + word + '"' for word in direct))
+            rows = {r["id"]: r for search in expressions
+                    for r in db.execute(sql, (search, *allowed, adventure, adventure))}
         ranked = []
-        for r in rows:
-            body_words = set(normalized(r["body"]).split())
-            direct_hits = len(body_words.intersection(direct))
-            extra_hits = len(body_words.intersection(extra))
-            if direct and direct_hits == 0 and extra_hits < 2:
+        query_count = len(set(map(matching_term, direct)))
+        required = min(3, max(2, (query_count + 1) // 2)) if query_count > 1 else query_count
+        for r in rows.values():
+            direct_hits, phrases, proximity = passage_match(r["body"], direct)
+            extra_hits, _, _ = passage_match(r["body"], extra)
+            if direct_hits < required or (not direct and not extra_hits):
                 continue
-            rank = -r["rank"] + 2.5*direct_hits + 0.5*extra_hits
+            if required > 1 and not phrases and proximity < 0.10:
+                continue
+            title_hits, _, _ = passage_match(r["title"], direct)
+            rank = 4*direct_hits + 3*phrases + 3*proximity + 0.35*extra_hits + 0.2*title_hits + min(1.0, -r["rank"])
             ranked.append((rank,r))
         results, seen = [], set()
-        for _, r in sorted(ranked,key=lambda x:x[0],reverse=True):
+        for score, r in sorted(ranked,key=lambda x:x[0],reverse=True):
             key = (r["title"],r["page"])
             if key in seen:
                 continue
             seen.add(key)
-            results.append({"book":r["title"], "category":r["category"], "pdf_page":r["page"], "passage":r["body"][:1700]})
+            results.append({"book":r["title"], "category":r["category"], "pdf_page":r["page"],
+                            "passage":r["body"][:1700], "score":round(score, 3)})
             if len(results) >= limit:
                 break
         return results

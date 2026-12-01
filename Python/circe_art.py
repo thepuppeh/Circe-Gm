@@ -4,14 +4,17 @@ import json
 import os
 import re
 import secrets
+import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
-from campaign_memory import CATEGORIES, safe_name, md, plain, metadata, generated, atomic_write
+from campaign_memory import CATEGORIES, safe_name, md, plain, metadata, generated, atomic_write, label_pattern
 
 SERVER = "http://127.0.0.1:8188"
 CHECKPOINT = os.environ.get("CIRCE_COMFY_CHECKPOINT", "v6.safetensors")
@@ -67,7 +70,10 @@ def safe_id(value):
 
 def select_entity(memory, campaign, name):
     name = name.strip().casefold()
-    match = [e for e in memory.entities(campaign) if e["category"] in ("npc","location") and name in {e["name"].casefold(), *(a.casefold() for a in e["aliases"])}]
+    candidates = [e for e in memory.entities(campaign) if e["category"] in ("npc","location")]
+    match = [e for e in candidates if name == e["name"].casefold()]
+    if not match:
+        match = [e for e in candidates if name in {a.casefold() for a in e["aliases"]}]
     if len(match) != 1:
         raise ValueError("No unique known NPC or location by that name. Use the exact name from your Obsidian notes.")
     return match[0]
@@ -161,6 +167,9 @@ def save_new(path,data):
 AUTO_SETTINGS = Path(__file__).with_name("circe-art-settings.json")
 ART_ROOT = "Art Library"
 ART_ROUTE = re.compile(r"^art/([a-z0-9_-]+)/([a-z0-9_-]+\.png)$")
+ACTIVE_RENDERS = set()
+RENDER_LOCK = threading.Lock()
+GENERIC_SPECIES = set("goblin orc kobold wolf skeleton zombie spider dragon hobgoblin ogre troll ghoul bandit mouse fox".split()) | {"giant rat"}
 
 def auto_enabled():
     try:
@@ -177,11 +186,25 @@ def norm_name(value):
     return " ".join(str(value).casefold().strip().split())
 
 def species_name(value):
-    name = norm_name(value)
-    if re.search(r"\bgoblins?\b",name):
-        return "goblin"
-    aliases = {"goblins":"goblin","orcs":"orc","kobolds":"kobold","wolves":"wolf","skeletons":"skeleton","zombies":"zombie","giant rats":"giant rat"}
-    return aliases.get(name,name)
+    name = re.sub(r"^(?:(?:a|an|the|two|three|several|some|\d+)\s+)+", "", norm_name(value))
+    aliases = {"goblins":"goblin","orcs":"orc","kobolds":"kobold","wolves":"wolf","skeletons":"skeleton",
+               "zombies":"zombie","giant rats":"giant rat","spiders":"spider","dragons":"dragon",
+               "hobgoblins":"hobgoblin","ogres":"ogre","trolls":"troll","ghouls":"ghoul","bandits":"bandit",
+               "mice":"mouse","foxes":"fox"}
+    name = re.sub(r"\s+#?\d+$", "", name)
+    name = re.sub(r"\s+(?:scout|scouts|guard|guards|warrior|warriors|raider|raiders)$", "", name)
+    if name in aliases:
+        return aliases[name]
+    head, separator, word = name.rpartition(" ")
+    if word in aliases:
+        word = aliases[word]
+    elif len(word) > 4 and word.endswith("ies"):
+        word = word[:-3] + "y"
+    elif len(word) > 4 and word.endswith(("ches", "shes", "sses", "xes", "zes")):
+        word = word[:-2]
+    elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        word = word[:-1]
+    return head + separator + word
 
 def maybe_entity(memory,campaign,name):
     try:
@@ -218,31 +241,104 @@ def current_art(memory,campaign,kind,name):
             pass
     return route,image,note
 
+
+def portrait_key(campaign, kind, name, entity):
+    if kind == "species":
+        return "", "species:" + species_name(name)
+    if kind == "individual" and entity and entity["category"] == "npc":
+        return campaign, f"npc-{entity['id']}"
+    return None
+
+
+def canonical_key(db, key):
+    campaign, subject = key
+    if not subject.startswith("npc-"):
+        return key
+    eid = int(subject[4:])
+    if db.execute("SELECT 1 FROM entities WHERE campaign=? AND id=?", (campaign, eid)).fetchone():
+        return key
+    for row in db.execute("SELECT canonical_id,snapshot FROM merged_records WHERE campaign=? AND category='npc'", (campaign,)):
+        if json.loads(row["snapshot"])["entity"]["id"] == eid:
+            return campaign, f"npc-{row['canonical_id']}"
+    return key
+
+
+def valid_art(image):
+    return image.is_file() and image.stat().st_size > 32
+
+
+def artwork_for(memory, campaign, kind, name, entity=None, *, adopt=False):
+    key = portrait_key(campaign, kind, name, entity)
+    if key:
+        with memory.connect() as db:
+            key = canonical_key(db, key)
+            row = db.execute("SELECT route FROM portrait_assets WHERE campaign=? AND subject=?", key).fetchone()
+        if row and row["route"] and ART_ROUTE.fullmatch(row["route"]):
+            route = row["route"]
+            image = image_path(memory, route)
+            if valid_art(image):
+                return route, image, image.parent.parent / (image.stem + ".md")
+    labels = ([key[1], entity["name"], *entity.get("aliases", [])] if key and kind == "individual"
+              else [name, *(entity.get("aliases", []) if entity and kind == "location" else [])])
+    if kind == "species":
+        labels.extend([name + "s", name + "es"])
+        if name.endswith("y"):
+            labels.append(name[:-1] + "ies")
+    for label in dict.fromkeys(labels):
+        route, image, note = current_art(memory, campaign, kind, label)
+        if valid_art(image):
+            if key and adopt:
+                store_artwork(memory, key, route)
+            return route, image, note
+    return None
+
+
+def store_artwork(memory, key, route):
+    with memory.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        target = canonical_key(db, key)
+        if target != key:
+            row = db.execute("SELECT route FROM portrait_assets WHERE campaign=? AND subject=?", target).fetchone()
+            if row and row["route"] and valid_art(image_path(memory, row["route"])):
+                return row["route"]
+        db.execute("""
+            INSERT INTO portrait_assets(campaign,subject,route) VALUES(?,?,?)
+            ON CONFLICT(campaign,subject) DO UPDATE SET route=excluded.route
+        """, (*target, route))
+        return route
+
+
+def claim_automatic_art(memory, key):
+    with memory.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        return db.execute("""
+            INSERT INTO portrait_assets(campaign,subject,attempted) VALUES(?,?,1)
+            ON CONFLICT(campaign,subject) DO UPDATE SET attempted=1
+            WHERE portrait_assets.attempted=0
+        """, canonical_key(db, key)).rowcount == 1
+
 def entity_art_links(memory,campaign,entity):
     kind="individual" if entity["category"]=="npc" else "location"
-    for label in [entity["name"],*entity.get("aliases",[])]:
-        _,image,note=current_art(memory,campaign,kind,label)
-        if not image.is_file() or image.stat().st_size <= 32:
-            continue
-        entity_rel=f"{CATEGORIES[entity['category']]}/{safe_name(campaign)}/{safe_name(entity['name'])}"
-        backlink=f"[[{memory.link_prefix+entity_rel}|{safe_name(entity['name'])}]]"
-        if note.is_file():
-            text=note.read_text(encoding="utf-8")
-            if generated(text) and backlink not in text:
-                # Repair standalone illustration notes when the canonical identity
-                # is finally known (or an NPC has been renamed).
-                lines=text.splitlines()
-                links=[i for i,line in enumerate(lines) if line.startswith("[[") and line.endswith("]]")]
-                if links:
-                    lines[links[0]]=backlink
-                else:
-                    title=next((i for i,line in enumerate(lines) if line.startswith("# ")),None)
-                    if title is not None:
-                        lines[title+1:title+1]=["",backlink]
-                atomic_write(note,"\n".join(lines)+"\n")
-        return (memory.link_prefix+image.relative_to(memory.player).as_posix(),
-                memory.link_prefix+note.relative_to(memory.player).with_suffix("").as_posix())
-    return None
+    existing = artwork_for(memory, campaign, kind, entity["name"], entity)
+    if not existing:
+        return None
+    _,image,note=existing
+    entity_rel=f"{CATEGORIES[entity['category']]}/{safe_name(campaign)}/{safe_name(entity['name'])}"
+    backlink=f"[[{memory.link_prefix+entity_rel}|{safe_name(entity['name'])}]]"
+    if note.is_file():
+        text=note.read_text(encoding="utf-8")
+        if generated(text) and backlink not in text:
+            lines=text.splitlines()
+            links=[i for i,line in enumerate(lines) if line.startswith("[[") and line.endswith("]]")]
+            if links:
+                lines[links[0]]=backlink
+            else:
+                title=next((i for i,line in enumerate(lines) if line.startswith("# ")),None)
+                if title is not None:
+                    lines[title+1:title+1]=["",backlink]
+            atomic_write(note,"\n".join(lines)+"\n")
+    return (memory.link_prefix+image.relative_to(memory.player).as_posix(),
+            memory.link_prefix+note.relative_to(memory.player).with_suffix("").as_posix())
 
 def refresh_character_note(memory,campaign):
     # Export is also called after asynchronous indexing, so an early portrait
@@ -250,21 +346,29 @@ def refresh_character_note(memory,campaign):
     if hasattr(memory,"export"):
         try:
             memory.export(campaign, force_art=True)
-        except (OSError,ValueError) as error:
+        except (OSError,ValueError,sqlite3.Error) as error:
             print("Portrait note refresh deferred:",error,flush=True)
 
-def cached_art(memory,campaign,kind,name,prompt,entity=None,force=False):
-    route,image,note=current_art(memory,campaign,kind,name)
-    if not force and image.is_file() and image.stat().st_size > 32:
-        print("Reusing illustration:",name,flush=True)
-        return route,True
-    if not force and entity and kind == "individual":
-        for alias in entity.get("aliases",[]):
-            old_route,old_image,_=current_art(memory,campaign,kind,alias)
-            if old_image.is_file() and old_image.stat().st_size > 32:
-                print("Reusing earlier alias illustration:",alias,flush=True)
-                return old_route,True
-    base_route,base_image,base_note=art_paths(memory,campaign,kind,name)
+def cached_art(memory,campaign,kind,name,prompt,entity=None,force=False,*,on_rendering=None):
+    key = portrait_key(campaign, kind, name, entity)
+    active_key = (str(memory.db), *(key or (campaign, kind, name)))
+    with RENDER_LOCK:
+        if active_key in ACTIVE_RENDERS:
+            raise ValueError(f"An illustration of {name} is already rendering.")
+        ACTIVE_RENDERS.add(active_key)
+    try:
+        return save_artwork(memory, campaign, kind, name, prompt, entity, force, on_rendering, key)
+    finally:
+        with RENDER_LOCK:
+            ACTIVE_RENDERS.remove(active_key)
+
+
+def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_rendering, key):
+    existing = artwork_for(memory, campaign, kind, name, entity, adopt=True)
+    if existing and not force:
+        return existing[0], True
+    file_key = key[1] if key and kind == "individual" else name
+    base_route,base_image,base_note=art_paths(memory,campaign,kind,file_key)
     pointer=None
     if force or base_image.exists():
         # Keep previous images so old Foundry chat messages still show their original art.
@@ -277,7 +381,9 @@ def cached_art(memory,campaign,kind,name,prompt,entity=None,force=False):
         route,image,note=base_route,base_image,base_note
     seed=secrets.randbelow(2**53)
     print(f"Rendering {name} using {CHECKPOINT}...",flush=True)
-    data=render_image(prompt,seed,"Circe/"+safe_id(name))
+    if on_rendering:
+        on_rendering(name)
+    data=render_image(prompt,seed,"Circe/"+safe_id(file_key))
     image.parent.mkdir(parents=True,exist_ok=True)
     temp=image.with_suffix(".tmp")
     temp.write_bytes(data)
@@ -297,10 +403,11 @@ def cached_art(memory,campaign,kind,name,prompt,entity=None,force=False):
         pointer_temp=pointer.with_suffix(".tmp")
         pointer_temp.write_text(json.dumps({"filename":image.name}),encoding="utf-8")
         pointer_temp.replace(pointer)
+    selected_route = store_artwork(memory, key, route) if key else route
     print("Illustration saved:",note,flush=True)
     if kind in ("individual","location"):
         refresh_character_note(memory,campaign)
-    return route,False
+    return selected_route, selected_route != route
 
 SCHEMA={"type":"object","properties":{
     "kind":{"type":"string","enum":["none","species","individual"]},
@@ -312,38 +419,160 @@ SCHEMA={"type":"object","properties":{
 
 AUTO_PROMPT="""Identify at most ONE newly encountered visible creature or person from the latest player action and GM narration. The previous exchanges are context only. Return none for ongoing conversation with the same already encountered person, repeated attack rounds, background crowds, distant rumors, a hypothetical or a name merely mentioned. A newly appeared generic foe or group (such as goblins or wolves) is species: output its generic SINGULAR creature type, not a place, number, adjective, title or name; appearance should be empty. A new named or distinctive person the player directly meets, speaks to or singles out is individual. If the player specifically talks directly with a previously generic goblin, use individual, with a stable identifying label such as an established name or a distinctive label from narration. Do not turn every anonymous enemy attacked in combat into an individual. Keep a known NPC's canonical name whenever possible. For individual, species is the explicitly established ancestry; never guess human. Appearance includes only visible, nonsexual details established in the exchange or recent scene, especially complexion, species-specific anatomy, hair, eyes, build, clothing. Do not contradict known NPC facts; include new details only if consistent. Scene is a short visible setting description from the latest exchange or immediately preceding scene: named place, region, architecture, time, weather, lighting and surroundings only when established. No guessed canon or secrets; empty if unknown, and empty for species or none. If no new relevant encounter, return none. Never use out-of-character discussion as an encounter."""
 
-def auto_art(memory,campaign,player,reply,history,classifier):
+ENCOUNTER_CUE = re.compile(
+    r"\b(?:appear\w*|emerg\w*|approach\w*|arriv\w*|introduc\w*|step(?:s|ped)? (?:out|forward|into)|"
+    r"encounter\w*|spot\w*|come into view|comes into view|you (?:see|notice|meet)|leap\w*|rush\w*|"
+    r"pad(?:s|ded)? into|prowl\w*|round(?:s|ed)? the corner|bar(?:s|red)? (?:your|the) way|standing (?:before|ahead)|"
+    r"block(?:s|ed)? (?:your|the) (?:path|way))\b", re.I
+)
+NO_ART = {"action": "reply", "text": "", "setting": True}
+
+
+def species_mentioned(species, text):
+    if re.search(label_pattern(species), text, re.I):
+        return True
+    words = re.findall(r"[^\W_]+", text.casefold())
+    width = len(species.split())
+    return any(species_name(" ".join(words[pos:pos+width])) == species for pos in range(len(words))) or bool(
+        re.search(label_pattern(species + "s"), text, re.I)
+    )
+
+
+def choose_automatic_art(memory, campaign, turn_id, player, reply, history, classifier):
     if not auto_enabled() or not memory:
-        return {"action":"reply","text":"","setting":True}
-    known=[{"name":e["name"],"aliases":e["aliases"],"species":e["facts"].get("species",e["facts"].get("ancestry","")),"appearance":fact_text(e["facts"],VISUAL,600)} for e in memory.entities(campaign) if e["category"]=="npc"][:35]
+        return None
+    end = time.monotonic() + 100
+    candidates = memory.portrait_candidates(campaign, turn_id)
+    while candidates is None and auto_enabled() and time.monotonic() < end:
+        time.sleep(0.5)
+        candidates = memory.portrait_candidates(campaign, turn_id)
+    if candidates is None or not auto_enabled():
+        return None
+    if not candidates and not ENCOUNTER_CUE.search(reply):
+        return None
+    recent_encounters = [turn["gm"] for turn in history[-3:] if ENCOUNTER_CUE.search(turn["gm"])]
+    available = [
+        entity for entity in candidates
+        if not artwork_for(memory, campaign, "individual", entity["name"], entity, adopt=True)
+    ]
+    if candidates and not available:
+        return None
+    known=[{"name":e["name"],"aliases":e["aliases"],"species":e["facts"].get("species",e["facts"].get("ancestry","")),"appearance":fact_text(e["facts"],VISUAL,600)} for e in available]
     data=json.dumps({"latest_player":player,"latest_gm":reply,"recent":history[-2:],"known_npcs":known},ensure_ascii=False)
     decision=json.loads(classifier("qwen3:8b",AUTO_PROMPT,data,timeout=50,think=False,format=SCHEMA,options={"temperature":0,"num_predict":480}))
     kind=decision.get("kind")
     if kind not in ("species","individual"):
-        return {"action":"reply","text":"","setting":True}
+        return None
     if kind=="species":
         name=species_name(plain(decision.get("species") or decision.get("name"),80))
-        if not name:
-            return {"action":"reply","text":"","setting":True}
+        if (not name or not ENCOUNTER_CUE.search(reply) or not species_mentioned(name, reply)
+                or any(species_mentioned(name, scene) for scene in recent_encounters)):
+            return None
         entity=None
         prompt="score_9, score_8_up, score_7_up, fantasy RPG creature illustration, full body " + name + ", neutral pose, detailed fantasy art, plain background"
     else:
         name=plain(decision.get("name"),100)
         if not name:
-            return {"action":"reply","text":"","setting":True}
-        entity=maybe_entity(memory,campaign,name)
+            return None
+        matches = [e for e in available if norm_name(name) in {norm_name(e["name"]), *(norm_name(a) for a in e["aliases"])}]
+        if len(matches) != 1:
+            return None
+        entity = matches[0]
         scene=plain(decision.get("scene"),700) or known_scene(memory,campaign,entity)
         appearance=plain(decision.get("appearance"),850)
         ancestry=plain(decision.get("species"),80)
-        if entity:
-            name=entity["name"]
+        name=entity["name"]
+        established_species = entity["facts"].get("species") or entity["facts"].get("ancestry") or ancestry
+        if not established_species and species_name(name) in GENERIC_SPECIES:
+            established_species = species_name(name)
+        if established_species and species_name(name) == species_name(established_species):
+            # A label such as Goblin Scout is a species encounter until a distinct identity is established.
+            name, kind, entity = species_name(established_species), "species", None
+            if (not ENCOUNTER_CUE.search(reply) or not species_mentioned(name, reply)
+                    or any(species_mentioned(name, scene) for scene in recent_encounters)):
+                return None
+            prompt = "score_9, score_8_up, score_7_up, fantasy RPG creature illustration, full body " + name + ", neutral pose"
+        else:
             if any(entity["facts"].get(k) for k in ("ancestry","species","race")):
                 ancestry=""
-            prompt=entity_prompt(entity,scene=scene,extra=", ".join(v for v in (ancestry,appearance) if v))
-        else:
-            prompt=portrait_prompt(", ".join(v for v in (ancestry,appearance) if v) or "fantasy person",scene)
-    route,reused=cached_art(memory,campaign,kind,name,prompt,entity)
-    return {"action":"reply","text":name,"image":route,"setting":True,"cached":reused}
+            extra = ", ".join(v for v in (ancestry, appearance) if v)
+            prompt = (entity_prompt(entity, scene=scene, extra=extra)
+                      if extra or fact_text(entity["facts"], VISUAL) else portrait_prompt("fantasy person", scene))
+    return kind, name, entity, prompt
+
+
+def auto_art(memory,campaign,turn_id,player,reply,history,classifier,*,on_rendering=None,slot=None):
+    choice = choose_automatic_art(memory, campaign, turn_id, player, reply, history, classifier)
+    if not choice:
+        return NO_ART
+    kind, name, entity, prompt = choice
+    if slot and not slot.acquire(timeout=25):
+        raise TimeoutError("Automatic portrait queue is busy.")
+    try:
+        key = portrait_key(campaign, kind, name, entity)
+        if (not auto_enabled() or artwork_for(memory, campaign, kind, name, entity, adopt=True)
+                or not claim_automatic_art(memory, key)):
+            return NO_ART
+        route,reused=cached_art(memory,campaign,kind,name,prompt,entity,on_rendering=on_rendering)
+        if reused or not auto_enabled():
+            return NO_ART
+        return {"action":"reply","text":name,"image":route,"setting":True}
+    finally:
+        if slot:
+            slot.release()
+
+
+class AutomaticArtwork:
+    """Bounded, process-local delivery. SQLite owns portrait identity and attempts."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.slot = threading.Semaphore(1)
+        self.jobs = {}
+
+    def submit(self, memory, campaign, turn_id, player, reply, history, classifier):
+        now = time.monotonic()
+        with self.lock:
+            self.jobs = {key: job for key, job in self.jobs.items() if now - job["created"] < 480}
+            if sum(job["state"] in {"pending", "rendering"} for job in self.jobs.values()) >= 8:
+                return None
+            if len(self.jobs) >= 64:
+                oldest = next(key for key, job in self.jobs.items() if job["state"] not in {"pending", "rendering"})
+                del self.jobs[oldest]
+            job_id = uuid.uuid4().hex
+            self.jobs[job_id] = {"campaign": campaign, "created": now, "state": "pending"}
+        worker = threading.Thread(target=self.run, name="circe-auto-art", daemon=True,
+                                  args=(job_id, memory, campaign, turn_id, player, reply, history, classifier))
+        worker.start()
+        return job_id
+
+    def run(self, job_id, memory, campaign, turn_id, player, reply, history, classifier):
+        def rendering(name):
+            with self.lock:
+                if job_id in self.jobs:
+                    self.jobs[job_id].update(state="rendering", name=name)
+        try:
+            result = auto_art(memory,campaign,turn_id,player,reply,history,classifier,on_rendering=rendering,slot=self.slot)
+            state = "ready" if result.get("image") else "skipped"
+        except Exception as error:
+            print("Automatic illustration skipped:", error, flush=True)
+            state = "failed"
+            result = {"art_error": "Automatic portrait could not finish. Use (render NAME) to retry."}
+        with self.lock:
+            if job_id in self.jobs:
+                self.jobs[job_id].update(state=state, result=result)
+
+    def poll(self, campaign, job_id):
+        if not isinstance(job_id, str):
+            return None
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job or job["campaign"] != campaign:
+                return None
+            state = job["state"]
+            if state in {"pending", "rendering"}:
+                return {"art_state": state, "portrait_name": job.get("name")}
+            self.jobs.pop(job_id)
+            return {"art_state": state, "portrait_name": job.get("name"), **job["result"]}
 
 def command(memory,campaign,text):
     switch=re.fullmatch(r"\(\s*auto\s+art\s+(on|off|status)\s*\)",text,re.I)
@@ -393,6 +622,9 @@ def command(memory,campaign,text):
                 kind="scene" if scene else ("individual" if entity["category"]=="npc" else "location")
             else:
                 kind="individual"
+            earlier = artwork_for(memory, campaign, kind, name, entity, adopt=True)
+            if earlier and not force:
+                return {"action":"reply","text":f"✓ Illustration of {name} reused from library.","image":earlier[0],"setting":True}
             try:
                 if not entity:
                     raise ValueError("NPC visual facts not yet indexed")
@@ -400,9 +632,9 @@ def command(memory,campaign,text):
             except ValueError:
                 # A render may finish before memory indexing. Use the existing
                 # generated portrait's recorded visible prompt in that case.
-                _,old_image,old_note=current_art(memory,campaign,kind,name)
-                if not old_image.is_file() or not old_note.is_file():
+                if not earlier or not earlier[2].is_file():
                     raise ValueError("No unique known NPC or saved portrait by that name. Check Obsidian or ask for a description first.")
+                old_note = earlier[2]
                 saved=old_note.read_text(encoding="utf-8")
                 if not generated(saved) or "**Prompt:** " not in saved:
                     raise ValueError("Saved portrait has no readable generation prompt.")
@@ -413,6 +645,6 @@ def command(memory,campaign,text):
                 prompt=portrait_prompt(old_prompt) if kind=="individual" else old_prompt
         route,reused=cached_art(memory,campaign,kind,name,prompt,entity,force=force)
         return {"action":"reply","text":f"✓ Illustration of {name} — "+("reused from library." if reused else "saved to Obsidian."),"image":route,"setting":True}
-    except (OSError,ValueError,KeyError,TypeError) as error:
+    except (OSError,ValueError,KeyError,TypeError,HTTPException,sqlite3.Error) as error:
         print("Render failed:",error,flush=True)
         return {"action":"reply","text":"Could not render: "+str(error)[:600]+". Ensure ComfyUI is running.","setting":True}
