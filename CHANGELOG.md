@@ -4,7 +4,17 @@ Versions identify Circe repository releases. Foundry module and bridge runtime v
 
 ## Unreleased
 
-### v10.1.0-dev.5 checkpoint
+### v10.1.0-dev.6 checkpoint
+
+- Bridge `10.1.0-dev.6`, Foundry module `9.3.0`.
+- Discover installed ComfyUI checkpoints and LoRAs. Persist per-kind model defaults and per-NPC overrides, with independent model and CLIP strengths and ordered LoRA stacks.
+- Add opt-in img2img reference guidance and infer practical wardrobe and equipment when the NPC's recorded appearance leaves them unspecified.
+- Defer artwork submission during Ollama activity, run bridge renders serially, prioritize queued manual artwork, and report queue status in chat.
+- Probe installed workflows when ComfyUI supplies no checkpoint or LoRA metadata. Save the new selection only after validation succeeds.
+- Route parenthesized questions and commands separately from roleplay. Suggest likely command spellings and keep OOC answers out of narrative transcripts and Foundry dialogue history.
+- Store the generation settings for each new portrait version. List its checkpoint, LoRA strengths, and seed, and inspect its full metadata with `(portrait details NAME | ID)`. Recover legacy fields from PNG metadata and notes when available.
+
+## v10.1.0-dev.5
 
 - Bridge `10.1.0-dev.5`, Foundry module `9.2.0`.
 - Persist visual profiles on canonical NPC identities and build distinct prompts for NPCs, species, and environments.

@@ -425,10 +425,13 @@ class CampaignMemory:
                     facts TEXT NOT NULL DEFAULT '{}', appearance TEXT NOT NULL DEFAULT '{}',
                     settings TEXT NOT NULL DEFAULT '{}', locked INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(campaign,subject));
+                CREATE TABLE IF NOT EXISTS artwork_models(
+                    campaign TEXT NOT NULL, subject TEXT NOT NULL, settings TEXT NOT NULL,
+                    PRIMARY KEY(campaign,subject));
                 CREATE TABLE IF NOT EXISTS portrait_versions(
                     campaign TEXT NOT NULL, subject TEXT NOT NULL, route TEXT NOT NULL,
                     seed INTEGER, prompt TEXT NOT NULL DEFAULT '', negative TEXT NOT NULL DEFAULT '',
-                    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, generation TEXT,
                     PRIMARY KEY(campaign,subject,route));
                 CREATE TABLE IF NOT EXISTS entity_id_sequence(id INTEGER PRIMARY KEY CHECK(id=1), last_id INTEGER NOT NULL);
                 INSERT OR IGNORE INTO entity_id_sequence SELECT 1,COALESCE(max(id),0) FROM entities;
@@ -457,6 +460,8 @@ class CampaignMemory:
                 CREATE INDEX IF NOT EXISTS turns_campaign_processed ON turns(campaign, processed, id);
             """)
             columns = {r["name"] for r in db.execute("PRAGMA table_info(facts)")}
+            if "generation" not in {r["name"] for r in db.execute("PRAGMA table_info(portrait_versions)")}:
+                db.execute("ALTER TABLE portrait_versions ADD COLUMN generation TEXT")
             if "scope" not in columns:
                 db.execute("ALTER TABLE facts ADD COLUMN scope TEXT NOT NULL DEFAULT 'stable'")
                 db.executemany("UPDATE facts SET scope='current' WHERE key=?", [(k,) for k in MUTABLE])
@@ -498,7 +503,10 @@ class CampaignMemory:
 
     def recent(self, campaign, fallback=None):
         with self.connect() as db:
-            rows = db.execute("SELECT player,gm FROM turns WHERE campaign=? ORDER BY id DESC LIMIT 4", (campaign,)).fetchall()
+            rows = db.execute("""
+                SELECT player,gm FROM turns WHERE campaign=? AND gm<>'' AND ltrim(player) NOT LIKE '(%'
+                ORDER BY id DESC LIMIT 4
+            """, (campaign,)).fetchall()
         if not rows:
             return [{"player":str(t.get("player",""))[:1200],"gm":str(t.get("gm",""))[:1800]} for t in (fallback or [])[-4:] if isinstance(t,dict)]
         return [{"player": r["player"][:1200], "gm": r["gm"][:1800]} for r in reversed(rows)]
@@ -596,12 +604,16 @@ class CampaignMemory:
         db.execute("UPDATE entity_id_sequence SET last_id=max(last_id,?) WHERE id=1", (source,))
         if category == "npc":
             db.execute("""
+                INSERT OR IGNORE INTO artwork_models(campaign,subject,settings)
+                SELECT campaign,?,settings FROM artwork_models WHERE campaign=? AND subject=?
+            """, (f"npc-{target}", campaign, f"npc-{source}"))
+            db.execute("""
                 INSERT OR IGNORE INTO portrait_profiles(campaign,subject,facts,appearance,settings,locked)
                 SELECT campaign,?,facts,appearance,settings,locked FROM portrait_profiles WHERE campaign=? AND subject=?
             """, (f"npc-{target}", campaign, f"npc-{source}"))
             db.execute("""
-                INSERT OR IGNORE INTO portrait_versions(campaign,subject,route,seed,prompt,negative,created)
-                SELECT campaign,?,route,seed,prompt,negative,created FROM portrait_versions WHERE campaign=? AND subject=?
+                INSERT OR IGNORE INTO portrait_versions(campaign,subject,route,seed,prompt,negative,created,generation)
+                SELECT campaign,?,route,seed,prompt,negative,created,generation FROM portrait_versions WHERE campaign=? AND subject=?
             """, (f"npc-{target}", campaign, f"npc-{source}"))
             db.execute("""
                 INSERT INTO portrait_assets(campaign,subject,route,attempted)
@@ -1028,6 +1040,30 @@ class CampaignMemory:
                 shutil.move(str(path),str(dest))
 
     def command(self, campaign, text):
+        correction = re.fullmatch(r"\(\s*(?:correct|retcon)\s+([^:()]+):\s*([\w ]+?)\s+is\s+([^()]+?)\s*\)", text, re.I)
+        if correction:
+            label, field, value = (part.strip() for part in correction.groups())
+            with self.connect() as db:
+                targets = [row for category in CATEGORIES
+                           if (row := self.find_entity(db, campaign, category, label, include_alias=True))]
+                if len(targets) != 1 or len(field) > 48 or len(value) > 350:
+                    return "Use (correct NAME: PROPERTY is VALUE) with a uniquely known record."
+                target = targets[0]
+                db.execute("SAVEPOINT explicit_correction")
+                turn_id = db.execute("""
+                    INSERT INTO turns(campaign,player,gm,processed) VALUES(?,?,'',1)
+                """, (campaign, text)).lastrowid
+                self.apply_fact(db, campaign, target["id"], {"id": turn_id, "player": text, "gm": ""},
+                                {"key": field, "value": value, "evidence": text}, [label, target["name"]],
+                                True, [], [])
+                if not db.execute("SELECT 1 FROM memory_evidence WHERE turn_id=? AND entity_id=? AND accepted=1",
+                                  (turn_id, target["id"])).fetchone():
+                    db.execute("ROLLBACK TO explicit_correction")
+                    db.execute("RELEASE explicit_correction")
+                    return "The wording did not support an exact correction. Use (correct NAME: PROPERTY is VALUE)."
+                db.execute("RELEASE explicit_correction")
+            self.worker.submit(self.export, campaign)
+            return f"Corrected {target['name']}'s {field}."
         if re.fullmatch(r"\(\s*scene(?:\s+status)?\s*\)", text, re.I):
             scene = self.scenes.snapshot(campaign)
             if not scene:
@@ -1406,7 +1442,10 @@ class CampaignMemory:
             campaign = turn["campaign"]
             # Supply the archivist with prior public records and the actual preceding scene.
             with self.connect() as db:
-                preceding = db.execute("SELECT player,gm FROM turns WHERE campaign=? AND id<? ORDER BY id DESC LIMIT 3", (campaign,turn_id)).fetchall()
+                preceding = db.execute("""
+                    SELECT player,gm FROM turns WHERE campaign=? AND id<? AND gm<>'' AND ltrim(player) NOT LIKE '(%'
+                    ORDER BY id DESC LIMIT 3
+                """, (campaign,turn_id)).fetchall()
                 signal = self.scenes.signal(db, turn_id) or {}
             query = turn["player"] + " " + turn["gm"] + " " + " ".join(r["gm"] for r in preceding)
             ids=self.matching_ids(campaign,query,6)

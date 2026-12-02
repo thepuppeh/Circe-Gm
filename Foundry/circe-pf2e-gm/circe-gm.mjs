@@ -1,5 +1,5 @@
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.2.0";
+const MODULE_VERSION = "9.3.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -17,6 +17,9 @@ const ARTWORK_SETTINGS = {
     consistency: {name:"Artwork character consistency", default:true},
     positive: {name:"Artwork positive prompt", default:""},
     negative: {name:"Artwork negative prompt", default:""},
+    useWorldStrengths: {name:"Override default LoRA strengths for this world", default:false},
+    modelStrength: {name:"LoRA model strength", default:0.6, range:{min:-2,max:2,step:0.05}},
+    clipStrength: {name:"LoRA CLIP strength", default:0.65, range:{min:-2,max:2,step:0.05}},
 };
 
 Hooks.once("init", () => {
@@ -35,7 +38,8 @@ Hooks.once("init", () => {
     });
     for (const [key, options] of Object.entries(ARTWORK_SETTINGS)) {
         game.settings.register(MODULE_ID, "artwork_" + key, {
-            ...options, scope:"world", config:true, type:key === "consistency" ? Boolean : String,
+            ...options, scope:"world", config:true,
+            type:typeof options.default === "boolean" ? Boolean : typeof options.default === "number" ? Number : String,
         });
     }
 });
@@ -469,22 +473,26 @@ async function sendToPython(action, text) {
     }
     const request = await response.json();
     if (action === "gm") {
-        if (request.action === "drink") return drink();
-        if (request.action === "status") return status();
-        if (request.action !== "reply" || typeof request.text !== "string") {
+        const replies = [request, ...(Array.isArray(request.ooc_replies) ? request.ooc_replies : [])];
+        if (!["drink", "status", "reply"].includes(request.action) ||
+            (request.action === "reply" && typeof request.text !== "string")) {
             throw new Error("Circe returned an unreadable reply.");
         }
-        let content = formatChat(request.text);
-        content += artHTML(request.image);
-        await say(content, actor);
+        for (const reply of replies) {
+            if (reply.action !== "reply" || typeof reply.text !== "string") continue;
+            await say(formatChat(reply.text) + artHTML(reply.image), actor);
+            if ((autoArtwork || reply.manual_art === true) && typeof reply.art_job === "string" && /^[a-f0-9]{32}$/.test(reply.art_job)) {
+                void watchPortrait(url, campaign, snapshot, reply.art_job, actor, reply.manual_art === true);
+            }
+        }
+        if (request.action === "drink") return drink();
+        if (request.action === "status") return status();
         // Style changes are settings, not events in the story.
         if (request.setting !== true) {
             await actor.setFlag(MODULE_ID, "dialogue", [...history, {
-                player: text.slice(0, 1500), gm: request.text.slice(0, 1500),
+                player: (typeof request.history_player === "string" ? request.history_player : text).slice(0, 1500),
+                gm: request.text.slice(0, 1500),
             }].slice(-4));
-        }
-        if ((autoArtwork || request.manual_art === true) && typeof request.art_job === "string" && /^[a-f0-9]{32}$/.test(request.art_job)) {
-            void watchPortrait(url, campaign, snapshot, request.art_job, actor, request.manual_art === true);
         }
         return;
     }

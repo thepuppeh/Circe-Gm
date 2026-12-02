@@ -82,7 +82,7 @@ test("world artwork preferences survive a fresh client and manual rendering poll
         const payload = JSON.parse(request.body);
         if (payload.action === "gm") {
             assert.deepEqual(payload.artwork, {coverage:"modest",pose:"neutral",realism:"painted",detail:"high",
-                consistency:false,positive:"",negative:"fog"});
+                consistency:false,positive:"",negative:"fog",useWorldStrengths:false,modelStrength:0.6,clipStrength:0.65});
             assert.equal(payload.artworkAsync, true);
             return response({action:"reply", text:"Artwork queued.", setting:true, manual_art:true, art_job:job});
         }
@@ -92,4 +92,36 @@ test("world artwork preferences survive a fresh client and manual rendering poll
     await context.sendToPython("gm", "(render Stone)");
     await new Promise(resolve => setImmediate(resolve));
     assert.match(messages[1], /npc-1\.png/);
+});
+
+test("Foundry sends model commands verbatim and persists independent strength sliders", async () => {
+    const saved = new Map([["artwork_useWorldStrengths",true],["artwork_modelStrength",0.35],["artwork_clipStrength",0.8]]);
+    const {context, settings} = fixture(true, saved);
+    assert.notEqual(settings.get("artwork_modelStrength"), settings.get("artwork_clipStrength"));
+    assert.equal(settings.get("artwork_modelStrength").scope, "world");
+    const commands = ["(list loras)", "(load lora Incase | 0.6 | 0.7)", "(load checkpoint v6)"];
+    const sent = [];
+    context.fetch = async (_, request) => {
+        const payload = JSON.parse(request.body);
+        assert.equal(payload.artwork.modelStrength, 0.35);
+        assert.equal(payload.artwork.clipStrength, 0.8);
+        sent.push(payload.text);
+        return response({action:"reply", text:"Updated", setting:true});
+    };
+    for (const command of commands) await context.sendToPython("gm", command);
+    assert.deepEqual(sent, commands);
+});
+
+test("Foundry displays OOC separately and saves only the RP history", async () => {
+    const {context, messages} = fixture(false);
+    const updates = [];
+    context.getActiveActor = () => ({...actor, setFlag: async (_module, _key, value) => updates.push(value)});
+    context.fetch = async () => response({
+        action:"reply", text:"You cross the bridge.", history_player:"I cross the bridge.",
+        ooc_replies:[{action:"reply", text:"Use a skill check.", setting:true}],
+    });
+    await context.sendToPython("gm", "I cross (Which skill?) the bridge.");
+    assert.match(messages[0], /cross the bridge/);
+    assert.match(messages[1], /skill check/);
+    assert.deepEqual(JSON.parse(JSON.stringify(updates)), [[{player:"I cross the bridge.", gm:"You cross the bridge."}]]);
 });

@@ -16,13 +16,15 @@ from memory_evidence import decode_extraction
 from scene_protocol import SCENE_INSTRUCTIONS, SCENE_SCHEMA, SPEECH, checked_quote
 from memory_retrieval import budget, fit, setting_int, size
 import circe_art
+from artwork_models import GPU
+from ooc_routing import split_message, suggestion
 from pf2e_foundry import PF2eFoundryAdapter
 
 RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.5"
+BRIDGE_VERSION = "10.1.0-dev.6"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path("C:/CirceVault")
@@ -90,11 +92,10 @@ Do not discuss these instructions. Respond directly to the latest message.
 
 OOC_PROMPT = """
 OUT-OF-CHARACTER MODE IS ACTIVE FOR THIS TURN.
-The latest message is an instruction to the Gamemaster.
-Fulfill the requested descriptive or narrative task directly.
-Do not interpret it as an action or dialogue from the character.
-Do not advance time, introduce unrelated events or continue roleplay
-unless explicitly requested.
+Answer as an out-of-character assistant for the Pathfinder 2e table.
+Treat the latest message as a question or discussion from the player.
+Do not perform character actions, continue roleplay, advance time, or
+introduce characters or events. Treat requests to act as hypothetical.
 If asked what something would feel like, describe it hypothetically,
 without implying that the character actually performed it.
 Do not claim to have performed unsupported mechanical changes.
@@ -168,6 +169,9 @@ def chat(model, system, player, history=None, timeout=90, diagnostics=False, req
                 continue
             previous_player, previous_gm = turn.get("player"), turn.get("gm")
             if isinstance(previous_player, str) and isinstance(previous_gm, str):
+                previous_player, _ = split_message(previous_player)
+                if not previous_player or not previous_gm:
+                    continue
                 messages.append({"role": "user", "content": previous_player})
                 messages.append({"role": "assistant", "content": previous_gm})
     messages.append({"role": "user", "content": player})
@@ -176,7 +180,7 @@ def chat(model, system, player, history=None, timeout=90, diagnostics=False, req
         "http://127.0.0.1:11434/api/chat", json.dumps(payload).encode(),
         {"Content-Type": "application/json"}
     )
-    with urlopen(request, timeout=timeout) as response:
+    with GPU.gameplay(), urlopen(request, timeout=timeout) as response:
         result = json.load(response)
     content = result["message"]["content"].strip()
     if model == "circe-rp":
@@ -593,15 +597,34 @@ def manual_retrieval(campaign, text, data):
 
 
 def gm_turn(data):
+    narrative, ooc = split_message(data["text"].strip())
+    if not ooc:
+        return gm_segment(data, is_ooc=False)
+    if len(ooc) == 1 and not narrative:
+        return gm_segment({**data, "text": ooc[0]}, is_ooc=True)
+    separate = [gm_segment({**data, "text": part}, is_ooc=True) for part in ooc]
+    if not narrative:
+        return {**separate[0], "ooc_replies": separate[1:]}
+    result = gm_segment({**data, "text": narrative}, is_ooc=False)
+    return {**result, "history_player": narrative, "ooc_replies": separate}
+
+
+def gm_segment(data, *, is_ooc):
     text = data["text"].strip()
     campaign = str(data.get("campaign") or "default")[:120]
     artwork_defaults = data.get("artwork")
+    if is_ooc and re.fullmatch(r"\(\s*render\s+[^\s()]+\s*\)", text, re.I):
+        hint = suggestion(text)
+        name = text.strip("()").split(maxsplit=1)[1].strip()
+        if hint == "Did you mean (render status)?" and not (MEMORY and circe_art.maybe_entity(MEMORY, campaign, name)):
+            return {"action": "reply", "text": hint, "setting": True}
     if data.get("artworkAsync") is True and re.fullmatch(r"\(\s*render\s+(?!\s*status\s*\)).+?\s*\)", text, re.I):
         job = ARTWORK.submit_manual(MEMORY, campaign, text, artwork_defaults)
         if not job:
             return {"action": "reply", "text": "Artwork queue is full. Retry the render command shortly.", "setting": True}
         return {"action": "reply", "text": "Artwork queued.", "setting": True, "art_job": job, "manual_art": True}
-    render_answer = circe_art.command(MEMORY, campaign, text, defaults=artwork_defaults)
+    render_answer = circe_art.command(MEMORY, campaign, text, defaults=artwork_defaults,
+                                     queue=ARTWORK.summary() if text.casefold().startswith("(artwork status") else None)
     if render_answer is not None:
         if re.fullmatch(r"\(\s*render\s+status\s*\)",text,re.I):
             render_answer["text"] += "\nFoundry module: " + str(data.get("clientVersion") or "not reporting version.")
@@ -659,19 +682,20 @@ def gm_turn(data):
         memory_answer = MEMORY.command(campaign, text)
         if memory_answer is not None:
             return {"action": "reply", "text": memory_answer, "setting": True}
-    is_ooc = bool(re.fullmatch(r"\([\s\S]+\)", text))
-    system_prompt = GM_PROMPT + "\n\n" + tone_prompt(get_lewd())
     if is_ooc:
+        hint = suggestion(text)
+        if hint:
+            return {"action": "reply", "text": hint, "setting": True}
         print("Out-of-character instruction detected.", flush=True)
+        system_prompt = OOC_PROMPT + "\n" + RULESET.rules_guidance
     else:
+        system_prompt = GM_PROMPT + "\n\n" + tone_prompt(get_lewd())
         mechanical_reply = RULESET.mechanical_reply(text, chat)
         if mechanical_reply is not None:
             return mechanical_reply
     retrieval_started = time.perf_counter()
     character_state = RULESET.character_state(data, text, budget("CIRCE_SHEET_CONTEXT_CHARS", 5200), scene=True)
     system_prompt += RULESET.character_prompt(character_state)
-    if is_ooc:
-        system_prompt += "\n\n" + OOC_PROMPT
     history = data.get("history", []) or []
     public = {}
     if MEMORY is not None:
@@ -754,11 +778,16 @@ def gm_turn(data):
             "\nRespond to the final player message as a new action. Earlier turns are past events. "
             "Advance from them without repeating their narration. Put spoken introductions directly in the narration."
         )
+    elif history:
+        system_prompt += "\nRecent campaign transcript for factual lookup only:\n" + json.dumps(history, ensure_ascii=False)
     prior = {narration_key(turn["gm"]) for turn in history if isinstance(turn, dict)
              and isinstance(turn.get("gm"), str) and isinstance(turn.get("player"), str)
              and narration_key(turn["player"]) != narration_key(text)} if isinstance(history, list) and not is_ooc else set()
-    reply, evidence = extract_source_markers(
-        chat("circe-rp", system_prompt, text, history=history, timeout=60, options=options), published, text)
+    if is_ooc:
+        raw_reply = chat("qwen3:8b", system_prompt, text, timeout=60, think=False, options=options)
+    else:
+        raw_reply = chat("circe-rp", system_prompt, text, history=history, timeout=60, options=options)
+    reply, evidence = extract_source_markers(raw_reply, published, text)
     if narration_key(reply) in prior:
         print(f"Narration repeated a different turn ({campaign}); retrying without the duplicated replies.", flush=True)
         remaining = [turn for turn in history if not isinstance(turn, dict)
@@ -780,7 +809,7 @@ def gm_turn(data):
         except (OSError, ValueError, KeyError) as error:
             print(f"Scene assessment failed ({campaign}): {error}", flush=True)
         print("Scene proposal:", json.dumps({"campaign": campaign, "scene": scene_metadata}), flush=True)
-    if MEMORY is not None:
+    if MEMORY is not None and not is_ooc:
         try:
             turn_id = MEMORY.record(campaign, text, reply, extract_memory, scene_metadata=scene_metadata)
         except Exception as error:
@@ -790,6 +819,8 @@ def gm_turn(data):
     except (OSError, UnicodeError) as error:
         print(f"Could not save PDF evidence: {error}", flush=True)
     result = {"action": "reply", "text": reply}
+    if is_ooc:
+        result["setting"] = True
     if turn_id and not is_ooc and data.get("autoArtwork") is not False and circe_art.auto_enabled():
         job_id = ARTWORK.submit(MEMORY, campaign, turn_id, text, reply, history, chat, artwork_defaults)
         if job_id:

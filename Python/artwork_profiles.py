@@ -46,6 +46,31 @@ def has_identity(facts):
                and not RESTRICTED.search(str(value)) for key, value in facts.items())
 
 
+def inferred_outfit(facts):
+    occupation = " ".join(str(facts.get(key, "")) for key in ("occupation", "profession")).casefold()
+    if not occupation:
+        return ""
+    roles = {
+        "guard": ("practical fantasy watch uniform", "a watch belt and duty gear"),
+        "blacksmith": ("protective leather work apron", "smithing tools"),
+        "innkeeper": ("practical tavern workwear", "a service apron or cloth"),
+        "sailor": ("hard-wearing seafaring work clothes", "a rope belt and seafaring gear"),
+        "herbalist": ("practical field clothes", "an herb satchel"),
+    }
+    clothes, equipment = next((values for role, values in roles.items() if re.search(r"\b" + role + r"\b", occupation)),
+                              ("fantasy workwear suited to the occupation", "occupation-appropriate tools"))
+    details = []
+    if not any(facts.get(key) for key in ("clothing", "outfit", "armor")) and not re.search(
+        r"\b(?:wears?|clad|shirt|cloak|robe|coat|tunic|vest|breeches|apron|armou?r)\b",
+        str(facts.get("appearance", "")), re.I
+    ):
+        culture = facts.get("culture") or facts.get("cultural_background")
+        details.append(clothes + (f" with style appropriate to {culture}" if culture else ""))
+    if not facts.get("equipment"):
+        details.append(equipment)
+    return ", ".join(details)
+
+
 def visible_details(text):
     return {key: match[0] for key, pattern in DETAILS if (match := re.search(pattern, text, re.I))}
 

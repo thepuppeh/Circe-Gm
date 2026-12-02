@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from campaign_memory import CATEGORIES, safe_name, md, plain, metadata, generated, atomic_write, label_pattern
 import artwork_profiles as profiles
+import artwork_models as models
+import portrait_metadata as generation_metadata
 
 SERVER = "http://127.0.0.1:8188"
 CHECKPOINT = os.environ.get("CIRCE_COMFY_CHECKPOINT", "v6.safetensors")
@@ -47,7 +49,7 @@ def api(path, payload=None):
             return json.load(r)
     except HTTPError as e:
         detail = e.read(1500).decode("utf-8", "replace")
-        raise ValueError(f"ComfyUI returned HTTP {e.code}: {detail}") from e
+        raise models.ComfyHTTPError(path, e.code, detail) from e
 
 def checkpoint_list():
     info = api("/object_info/CheckpointLoaderSimple")
@@ -64,6 +66,19 @@ def status():
     if LORA not in lora_list():
         return "ComfyUI is online, but portrait LoRA " + LORA + " was not found in models/loras."
     return "✓ ComfyUI connected. Checkpoint: " + CHECKPOINT + ". Portrait LoRA: " + LORA + " (0.60 / 0.65). Auto-art is " + ("on" if auto_enabled() else "off") + "."
+
+
+def default_models(kind):
+    return {"checkpoint": CHECKPOINT, "loras": [{"name": LORA, "model": 0.6, "clip": 0.65}]
+            if LORA and kind == "npc" else [], "reference": None}
+
+
+def workflow_kind(kind):
+    return "npc" if kind in {"individual", "scene"} else "creature" if kind == "species" else "environment"
+
+
+def configured_models(db, kind, key=None):
+    return {**default_models(kind), **models.load(db, ("", kind)), **(models.load(db, key) if key else {})}
 
 def safe_id(value):
     label = re.sub(r"[^a-z0-9_-]+", "-", value.lower()).strip("-")[:45] or "entity"
@@ -119,9 +134,11 @@ def workflow(prompt, seed, prefix):
         legacy_negative = legacy_negative.removesuffix(", nudity")
     if isinstance(prompt, profiles.RenderPrompt):
         legacy_negative = legacy_negative.replace(", photorealistic photograph", "")
-    source="8" if portrait else "1"
+    config = getattr(prompt, "model_config", None) or default_models("npc" if portrait else "environment")
+    loras = config["loras"]
+    source = str(7 + len(loras)) if loras else "1"
     graph={
-        "1": node("CheckpointLoaderSimple",ckpt_name=CHECKPOINT),
+        "1": node("CheckpointLoaderSimple",ckpt_name=config["checkpoint"]),
         "2": node("CLIPTextEncode",clip=[source,1],text=prompt),
         "3": node("CLIPTextEncode",clip=[source,1],text="score_4, score_5, score_6, low quality, blurry, bad anatomy, text, watermark" + legacy_negative + (", " + negative if negative else "")),
         "4": node("EmptyLatentImage",width=832 if portrait else 1024,height=1216 if portrait else 1024,batch_size=1),
@@ -129,14 +146,38 @@ def workflow(prompt, seed, prefix):
         "6": node("VAEDecode",samples=["5",0],vae=["1",2]),
         "7": node("SaveImage",images=["6",0],filename_prefix=prefix)
     }
-    if portrait:
-        graph["8"]=node("LoraLoader",model=["1",0],clip=["1",1],lora_name=LORA,strength_model=0.6,strength_clip=0.65)
+    previous = "1"
+    for index, lora in enumerate(loras, 8):
+        graph[str(index)] = node("LoraLoader", model=[previous, 0], clip=[previous, 1],
+                                lora_name=lora["name"], strength_model=lora["model"], strength_clip=lora["clip"])
+        previous = str(index)
+    reference = config.get("reference")
+    if reference:
+        width, height = graph["4"]["inputs"]["width"], graph["4"]["inputs"]["height"]
+        graph["20"] = node("LoadImage", image=reference["image"])
+        graph["21"] = node("ImageScale", image=["20", 0], upscale_method="lanczos", width=width, height=height, crop="center")
+        graph["4"] = node("VAEEncode", pixels=["21", 0], vae=["1", 2])
+        graph["5"]["inputs"]["denoise"] = reference["denoise"]
     return graph
 
 def render_image(prompt, seed, prefix):
-    if (getattr(prompt, "kind", None) in {"individual", "scene"} or PORTRAIT_STYLE in prompt) and LORA not in lora_list():
-        raise ValueError("Missing portrait LoRA: " + LORA + ". Place it in ComfyUI/models/loras and refresh ComfyUI.")
-    result = api("/prompt", {"prompt":workflow(prompt,seed,prefix),"client_id":str(uuid.uuid4())})
+    config = getattr(prompt, "model_config", None)
+    if config:
+        models.validate(api, config, checkpoint_list(), lora_list(), default_models("npc"))
+    elif PORTRAIT_STYLE in prompt and LORA not in lora_list():
+        raise ValueError("Missing portrait LoRA: " + LORA)
+    priority = getattr(prompt, "priority", "gameplay")
+    deadline = time.monotonic() + 60
+    while True:
+        models.GPU.wait(priority, timeout=max(0, deadline - time.monotonic()))
+        queue = api("/queue")
+        if not (queue.get("queue_running") or queue.get("queue_pending")):
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError("ComfyUI already has queued work. Retry the render when its queue clears.")
+        time.sleep(0.75)
+    with models.GPU.submission(priority, timeout=max(0, deadline - time.monotonic())):
+        result = api("/prompt", {"prompt":workflow(prompt,seed,prefix),"client_id":str(uuid.uuid4())})
     if not isinstance(result.get("prompt_id"),str):
         raise ValueError("ComfyUI did not accept the workflow: " + str(result)[:600])
     prompt_id = result["prompt_id"]
@@ -160,6 +201,36 @@ def render_image(prompt, seed, prefix):
                 raise ValueError("ComfyUI completed without a saved image.")
         time.sleep(1.5)
     raise TimeoutError("ComfyUI is still rendering. Check its queue; no portrait was attached.")
+
+
+def probe_models(config):
+    """Run a small real workflow when the installed file lacks model metadata."""
+    queue = api("/queue")
+    if queue.get("queue_running") or queue.get("queue_pending"):
+        raise ValueError("ComfyUI is busy. Retry the model change when its queue clears.")
+    prompt = profiles.RenderPrompt("clothed fantasy illustration, model compatibility check", "individual", "")
+    prompt.model_config = {**config, "reference": None}
+    graph = workflow(prompt, 1, "CirceCompatibility")
+    graph["4"]["inputs"].update(width=256, height=256)
+    graph["5"]["inputs"].update(steps=1)
+    # Prefer the file-free node. PreviewImage is a temporary ComfyUI output.
+    output = "SaveImageWebsocket" if api("/object_info/SaveImageWebsocket") else "PreviewImage"
+    graph["7"] = {"class_type": output, "inputs": {"images": ["6", 0]}}
+    with models.GPU.submission("gameplay", timeout=15):
+        result = api("/prompt", {"prompt": graph, "client_id": uuid.uuid4().hex})
+    prompt_id = result.get("prompt_id")
+    if not isinstance(prompt_id, str):
+        raise ValueError("ComfyUI did not accept the compatibility test.")
+    end = time.monotonic() + 80
+    while time.monotonic() < end:
+        job = api("/history/" + quote(prompt_id, safe="")).get(prompt_id, {})
+        status = job.get("status", {})
+        if status.get("status_str") == "error":
+            raise ValueError("ComfyUI could not render the selected workflow. The previous configuration is still active.")
+        if status.get("completed"):
+            return
+        time.sleep(0.5)
+    raise TimeoutError("The model compatibility test timed out. The previous configuration is still active.")
 
 def within(root,path):
     if not path.resolve().is_relative_to(root.resolve()):
@@ -428,6 +499,17 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
         identity = canonical_key(db, npc_key) if npc_key else (campaign, kind + ":" + name)
         recovered = recover_visual_identity(memory, db, campaign, entity, identity, existing) if npc and npc_key else {}
         visual, preferences, adult = profiles.visual_profile(db, identity, facts, defaults, recovered)
+        kind_name = workflow_kind(kind)
+        model_config = configured_models(db, kind_name, identity if npc_key and npc else None)
+        priority = models.load(db, ("", "scheduler")).get("priority", "gameplay")
+        if isinstance(defaults, dict) and defaults.get("useWorldStrengths") is True and not (
+            npc and npc_key and "loras" in models.load(db, identity)
+        ):
+            model_config["loras"] = [
+                {**entry, "model": models.strength(defaults.get("modelStrength", entry["model"])),
+                 "clip": models.strength(defaults.get("clipStrength", entry["clip"]))}
+                for entry in model_config["loras"]
+            ]
         locked = profiles.get_profile(db, identity)[3]
         if key and existing:
             db.execute("INSERT OR IGNORE INTO portrait_versions(campaign,subject,route) VALUES(?,?,?)",
@@ -448,6 +530,8 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
         if adult and preferences["coverage"] == "artistic adult nudity" and preferences["pose"] != "suggestive":
             safe_visual = {k: v for k, v in safe_visual.items() if k not in {"clothing", "outfit", "armor"}}
         visual_text = fact_text(safe_visual, profiles.VISUAL_KEYS, 2000)
+        if not (adult and preferences["coverage"] == "artistic adult nudity" and preferences["pose"] != "suggestive"):
+            visual_text = ", ".join(filter(None, (visual_text, profiles.inferred_outfit(safe_visual))))
         base = f"score_9, score_8_up, score_7_up, fantasy character portrait, waist-up composition, {name}, {visual_text}"
         if scene and not profiles.RESTRICTED.search(scene):
             base += ", setting: " + scene
@@ -456,6 +540,8 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
             "fantasy RPG creature illustration" if kind == "species" else "fantasy RPG environment illustration"
         )
     prompt = profiles.styled_prompt(kind, base, preferences, adult, edit=edit)
+    prompt.model_config = model_config
+    prompt.priority = priority
     file_key = key[1] if key and kind == "individual" else name
     base_route,base_image,base_note=art_paths(memory,campaign,kind,file_key)
     pointer=None
@@ -471,10 +557,13 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
     seed=secrets.randbelow(2**53)
     while seed in used_seeds:
         seed=secrets.randbelow(2**53)
-    print(f"Rendering {name} using {CHECKPOINT}...",flush=True)
+    print(f"Rendering {name} using {model_config['checkpoint']}...",flush=True)
     if on_rendering:
         on_rendering(name)
-    data=render_image(prompt,seed,"Circe/"+safe_id(file_key))
+    prefix = "Circe/" + safe_id(file_key)
+    created = datetime.now().astimezone().isoformat(timespec="seconds")
+    generation = generation_metadata.snapshot(workflow(prompt, seed, prefix), created)
+    data=render_image(prompt,seed,prefix)
     image.parent.mkdir(parents=True,exist_ok=True)
     temp=image.with_suffix(".tmp")
     temp.write_bytes(data)
@@ -486,9 +575,9 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
         entity_rel=f"{category}/{safe_name(campaign)}/{safe_name(entity['name'])}"
         content+=f"[[{memory.link_prefix+entity_rel}|{safe_name(entity['name'])}]]\n\n"
     content+=f"![[{memory.link_prefix+rel}]]\n\n"
-    if kind in {"individual", "scene"}:
-        content+=f"LoRA: {md(LORA)} (0.60 / 0.65)\n\n"
-    content+=f"Type: {kind}\n\nGenerated: {datetime.now().astimezone().isoformat(timespec='seconds')}\n\nCheckpoint: {md(CHECKPOINT)}\n\nSeed: {seed}\n\n**Prompt:** {md(prompt)}\n"
+    for item in model_config["loras"]:
+        content += f"LoRA: {md(item['name'])} ({item['model']} / {item['clip']})\n\n"
+    content+=f"Type: {kind}\n\nGenerated: {created}\n\nCheckpoint: {md(model_config['checkpoint'])}\n\nSeed: {seed}\n\n**Prompt:** {md(prompt)}\n"
     atomic_write(note,content)
     if pointer and (not key or not locked):
         pointer_temp=pointer.with_suffix(".tmp")
@@ -500,8 +589,9 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
             db.execute("BEGIN IMMEDIATE")
             identity = canonical_key(db, key)
             db.execute("""
-                INSERT OR IGNORE INTO portrait_versions(campaign,subject,route,seed,prompt,negative) VALUES(?,?,?,?,?,?)
-            """, (*identity, route, seed, str(prompt), prompt.negative))
+                INSERT OR IGNORE INTO portrait_versions(campaign,subject,route,seed,prompt,negative,generation)
+                VALUES(?,?,?,?,?,?,?)
+            """, (*identity, route, seed, str(prompt), prompt.negative, json.dumps(generation, ensure_ascii=False)))
             if not profiles.get_profile(db, identity)[3]:
                 preferred = db.execute("SELECT route FROM portrait_assets WHERE campaign=? AND subject=?", identity).fetchone()
                 if identity != key and preferred and preferred["route"] and valid_art(image_path(memory, preferred["route"])):
@@ -633,7 +723,7 @@ class AutomaticArtwork:
     """Bounded, process-local delivery. SQLite owns portrait identity and attempts."""
     def __init__(self):
         self.lock = threading.Lock()
-        self.slot = threading.Semaphore(1)
+        self.slot = models.RenderSlot()
         self.jobs = {}
 
     def submit(self, memory, campaign, turn_id, player, reply, history, classifier, defaults=None):
@@ -643,7 +733,7 @@ class AutomaticArtwork:
 
     def submit_manual(self, memory, campaign, text, defaults):
         def render(rendering):
-            if not self.slot.acquire(timeout=25):
+            if not self.slot.acquire(timeout=25, preferred=True):
                 raise TimeoutError("Artwork queue is busy. Retry the render command.")
             try:
                 result = command(memory, campaign, text, defaults=defaults, on_rendering=rendering)
@@ -697,6 +787,161 @@ class AutomaticArtwork:
             self.jobs.pop(job_id)
             return {"art_state": state, "portrait_name": job.get("name"), **job["result"]}
 
+    def summary(self):
+        with self.lock:
+            return {state: sum(job["state"] == state for job in self.jobs.values())
+                    for state in ("pending", "rendering", "ready", "failed")}
+
+
+MODEL_COMMAND = re.compile(
+    r"\(\s*(list loras|list checkpoints|load lora|unload lora|load checkpoint|artwork status|"
+    r"artwork priority|artwork reference)(?:\s+([^\n]*?))?\s*\)", re.I
+)
+
+
+def model_scope(memory, campaign, label):
+    label = label.strip()
+    if not label or label.casefold() in models.KINDS:
+        kind = label.casefold() or "npc"
+        return kind, ("", kind)
+    if label.casefold().startswith("npc:"):
+        entity = select_entity(memory, campaign, label[4:].strip())
+        if entity["category"] == "npc":
+            return "npc", portrait_key(campaign, "individual", entity["name"], entity)
+    raise ValueError("Use npc, creature, environment, or npc:NAME as the artwork scope.")
+
+
+def model_command(memory, campaign, match, queue=None):
+    operation = match[1].casefold()
+    args = [value.strip() for value in (match[2] or "").split("|")]
+    if operation in {"list loras", "list checkpoints"}:
+        inventory = lora_list() if operation == "list loras" else checkpoint_list()
+        return "\n".join(sorted(inventory, key=str.casefold)) or "No installed models found."
+    if memory is None:
+        raise ValueError("Campaign memory is unavailable.")
+    if operation == "artwork priority":
+        priority = args[0].casefold()
+        if len(args) != 1 or priority not in models.PRIORITIES:
+            raise ValueError("Choose gameplay, balanced, or artwork.")
+        with memory.connect() as db:
+            models.save(db, ("", "scheduler"), {"priority": priority})
+        return f"Artwork priority set to {priority}."
+    if operation == "artwork status":
+        with memory.connect() as db:
+            priority = models.load(db, ("", "scheduler")).get("priority", "gameplay")
+            scopes = [model_scope(memory, campaign, args[0])] if args[0] else [(k, ("", k)) for k in sorted(models.KINDS)]
+            configs = [f"{scope[1]}: " + json.dumps(configured_models(db, kind, scope), ensure_ascii=False)
+                       for kind, scope in scopes]
+        try:
+            remote = api("/queue")
+            service = f"{len(remote.get('queue_running', []))} running, {len(remote.get('queue_pending', []))} queued"
+        except (OSError, ValueError):
+            service = "unavailable"
+        return "\n".join([f"Priority: {priority}", *configs,
+                          f"Bridge jobs: {json.dumps(queue or {})}",
+                          f"ComfyUI: {service}"])
+    size = {"load lora": 4, "unload lora": 2, "load checkpoint": 2, "artwork reference": 3}[operation]
+    if len(args) > size:
+        raise ValueError("Too many artwork command arguments.")
+    args += [""] * (size - len(args))
+    kind, scope = model_scope(memory, campaign, args[-1])
+    with memory.connect() as db:
+        local = models.load(db, scope)
+        config = configured_models(db, kind, scope)
+    if operation == "load checkpoint":
+        change = {"checkpoint": models.match_model(args[0], checkpoint_list())}
+    elif operation == "load lora":
+        name = models.match_model(args[0], lora_list())
+        model = models.strength(args[1] or "0.6")
+        clip = models.strength(args[2] or args[1] or "0.65")
+        entry = {"name": name, "model": model, "clip": clip}
+        stack = [entry if item["name"] == name else item for item in config["loras"]]
+        if not any(item["name"] == name for item in stack):
+            stack.append(entry)
+        if len(stack) > 4:
+            raise ValueError("Use at most four LoRAs in a workflow.")
+        change = {"loras": stack}
+    elif operation == "unload lora":
+        if args[0].casefold() == "all":
+            change = {"loras": []}
+        else:
+            name = models.match_model(args[0], [item["name"] for item in config["loras"]])
+            change = {"loras": [item for item in config["loras"] if item["name"] != name]}
+    else:
+        if args[0].casefold() == "off":
+            change = {"reference": None}
+        else:
+            denoise = models.strength(args[1] or "0.60")
+            if not 0.3 <= denoise <= 0.95:
+                raise ValueError("Reference denoise must be between 0.3 and 0.95.")
+            image = args[0]
+            if not image or any(part in {"", ".", ".."} for part in image.replace("\\", "/").split("/")):
+                raise ValueError("Use an existing relative ComfyUI input image name.")
+            change = {"reference": {"image": image, "denoise": denoise}}
+    checkpoint_inventory, lora_inventory = checkpoint_list(), lora_list()
+    updated = {**config, **change}
+    needs_probe = models.validate(api, updated, checkpoint_inventory, lora_inventory, default_models("npc"))
+    verified = set()
+    if needs_probe:
+        probe_models(updated)
+        verified.add(json.dumps(updated, sort_keys=True))
+    if scope == ("", "npc"):
+        with memory.connect() as db:
+            overrides = db.execute("SELECT subject,settings FROM artwork_models WHERE subject LIKE 'npc-%'").fetchall()
+        for override in overrides:
+            try:
+                effective = {**updated, **json.loads(override["settings"])}
+                fingerprint = json.dumps(effective, sort_keys=True)
+                if fingerprint not in verified and models.validate(
+                    api, effective, checkpoint_inventory, lora_inventory, default_models("npc")
+                ):
+                    probe_models(effective)
+                    verified.add(fingerprint)
+            except ValueError as error:
+                raise ValueError(f"{override['subject']} would become incompatible: {error}") from error
+    with memory.connect() as db:
+        models.save(db, scope, {**local, **change})
+    note = "\nModel metadata was unavailable for part of the stack. The ComfyUI render probe passed." if verified else ""
+    return f"Updated {scope[1]} artwork: " + json.dumps(change, ensure_ascii=False) + note
+
+
+def version_generation(memory, row):
+    if row["generation"]:
+        try:
+            snapshot = json.loads(row["generation"])
+            if isinstance(snapshot, dict):
+                return snapshot
+        except ValueError:
+            pass
+    recovered = {}
+    if ART_ROUTE.fullmatch(row["route"]):
+        image = image_path(memory, row["route"])
+        note = within(memory.player, image.parent.parent / (image.stem + ".md"))
+        try:
+            body = note.read_text(encoding="utf-8") if note.stat().st_size <= 32000 else ""
+        except (OSError, UnicodeError):
+            body = ""
+        if generated(body):
+            recovered = generation_metadata.legacy_note(body)
+        try:
+            recovered.update(generation_metadata.legacy_png(image))
+        except (OSError, ValueError):
+            pass
+    if row["seed"] is not None:
+        recovered.setdefault("seed", row["seed"])
+    if row["prompt"]:
+        recovered.setdefault("positive", row["prompt"])
+    if row["negative"] and "negative" not in recovered:
+        recovered["negative_guidance"] = row["negative"]
+    return recovered
+
+
+def version_status(row, current, locked):
+    if row["route"] != current:
+        return "saved"
+    return "current, locked" if locked else "current, unlocked"
+
+
 def portrait_management(memory, campaign, operation, details):
     if not memory:
         raise ValueError("Campaign memory is unavailable.")
@@ -738,8 +983,31 @@ def portrait_management(memory, campaign, operation, details):
             """, (*key, int(operation == "lock")))
             return {"text": f"{entity['name']} portrait {operation}ed."}
         versions = db.execute("""
-            SELECT rowid AS id,route,seed,prompt,negative FROM portrait_versions WHERE campaign=? AND subject=? ORDER BY rowid
+            SELECT rowid AS id,route,seed,prompt,negative,generation FROM portrait_versions
+            WHERE campaign=? AND subject=? ORDER BY rowid
         """, key).fetchall()
+        current = existing[0] if existing else ""
+        locked = profiles.get_profile(db, key)[3]
+        if operation == "details":
+            selected = next((row for row in versions if str(row["id"]) == extra.strip()), None)
+            if not selected:
+                raise ValueError("Use (portrait details NAME | VERSION) with an ID from (portrait versions NAME).")
+            data = version_generation(memory, selected)
+            show = generation_metadata.display
+            labels = (("Checkpoint", "checkpoint"), ("Seed", "seed"), ("Sampler", "sampler"),
+                      ("Scheduler", "scheduler"), ("Steps", "steps"), ("CFG", "cfg"), ("Resolution", "resolution"),
+                      ("Denoise", "denoise"), ("Generated", "generated_at"))
+            lines = [f"{entity['name']} portrait {selected['id']} ({version_status(selected, current, locked)})"]
+            lines.extend(f"{label}: {show(data.get(field))}" for label, field in labels)
+            lines += [
+                f"LoRAs: {generation_metadata.display_loras(data.get('loras'))}",
+                f"Reference image: {show(data.get('reference', 'unknown') or 'none')}",
+                f"Positive prompt\n{show(data.get('positive'))}",
+                f"Negative prompt\n{show(data.get('negative'))}",
+            ]
+            if data.get("negative_guidance"):
+                lines.append(f"Recorded negative guidance (partial)\n{data['negative_guidance']}")
+            return {"text": "\n".join(lines)}
         if operation == "prompt":
             selected = next((row for row in versions if (
                 str(row["id"]) == extra.strip() if separator else existing and row["route"] == existing[0]
@@ -757,25 +1025,33 @@ def portrait_management(memory, campaign, operation, details):
             """, (*key, selected["route"]))
             result = {"text": f"Restored {entity['name']} portrait version {selected['id']}.", "image": selected["route"]}
         else:
-            current = existing[0] if existing else ""
-            locked = profiles.get_profile(db, key)[3]
             lines = [f"{entity['name']} portrait versions" + (" (locked)" if locked else "")]
-            lines.extend(f"{row['id']}  " + ("current  " if row["route"] == current else "")
-                         + (f"seed {row['seed']}" if row["seed"] is not None else "legacy")
-                         for row in versions)
+            for row in versions:
+                data = version_generation(memory, row)
+                lines.append(f"{row['id']} ({version_status(row, current, locked)}) | "
+                             f"Checkpoint: {generation_metadata.display(data.get('checkpoint'))} | "
+                             f"LoRAs: {generation_metadata.display_loras(data.get('loras'))} | "
+                             f"Seed: {generation_metadata.display(data.get('seed'))}")
             return {"text": "\n".join(lines) if versions else "No saved portrait versions."}
     refresh_character_note(memory, campaign)
     return result
 
 
-def command(memory,campaign,text,*,defaults=None,on_rendering=None):
+def command(memory,campaign,text,*,defaults=None,on_rendering=None,queue=None):
+    config = MODEL_COMMAND.fullmatch(text)
+    if config:
+        try:
+            message = model_command(memory, campaign, config, queue)
+        except (ValueError, KeyError, OSError, sqlite3.Error) as error:
+            message = str(error)
+        return {"action": "reply", "text": message, "setting": True}
     switch=re.fullmatch(r"\(\s*auto\s+art\s+(on|off|status)\s*\)",text,re.I)
     if switch:
         value=switch[1].lower()
         if value != "status":
             set_auto(value=="on")
         return {"action":"reply","text":"✓ Automatic illustrations "+("enabled." if auto_enabled() else "disabled."),"setting":True}
-    management = re.fullmatch(r"\(\s*portrait\s+(profile|versions|prompt|restore|lock|unlock)\s+(.+?)\s*\)", text, re.I)
+    management = re.fullmatch(r"\(\s*portrait\s+(profile|versions|details|prompt|restore|lock|unlock)\s+(.+?)\s*\)", text, re.I)
     if management:
         try:
             result = portrait_management(memory, campaign, management[1].lower(), management[2])

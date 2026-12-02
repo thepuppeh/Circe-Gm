@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+import struct
 import threading
 import time
 from email.message import Message
@@ -23,6 +24,143 @@ def decision(kind, name, species=""):
 
 
 class PortraitTests(MemoryFixture):
+    def test_version_details_keep_original_workflow_after_switch_and_restart(self):
+        self.entity("Stone", ancestry="dwarf")
+        first = {"checkpoint": "first.safetensors", "loras": [
+            {"name": "ink.safetensors", "model": 0.3, "clip": 0.8},
+            {"name": "light.safetensors", "model": 0.5, "clip": 0.6}],
+            "reference": {"image": "pose.png", "denoise": 0.45}}
+        second = {"checkpoint": "second.safetensors", "loras": [], "reference": None}
+        with patch.object(circe_art, "render_image", return_value=PNG):
+            with self.memory.connect() as db:
+                circe_art.models.save(db, ("", "npc"), first)
+            route = circe_art.command(self.memory, "alpha", "(render Stone)")["image"]
+            circe_art.command(self.memory, "alpha", "(portrait lock Stone)")
+            with self.memory.connect() as db:
+                circe_art.models.save(db, ("", "npc"), second)
+                version = db.execute("SELECT rowid,seed FROM portrait_versions WHERE route=?", (route,)).fetchone()
+            circe_art.command(self.memory, "alpha", "(render again Stone | blue scarf)")
+        self.memory = self.open_memory()
+        listing = circe_art.command(self.memory, "alpha", "(portrait versions Stone)")["text"]
+        self.assertIn(f"{version['rowid']} (current, locked) | Checkpoint: first.safetensors", listing)
+        self.assertIn("ink.safetensors (model 0.3, CLIP 0.8)", listing)
+        self.assertIn("light.safetensors (model 0.5, CLIP 0.6)", listing)
+        self.assertIn("Checkpoint: second.safetensors | LoRAs: none", listing)
+        details = circe_art.command(self.memory, "alpha", f"(portrait details Stone | {version['rowid']})")["text"]
+        for field in (f"Seed: {version['seed']}", "Sampler: euler_ancestral", "Steps: 30", "CFG: 6",
+                      "Resolution: 832 × 1216", "Reference image: pose.png", "Denoise: 0.45",
+                      "ancestry: dwarf", "Negative prompt\nscore_4"):
+            self.assertIn(field, details)
+        self.assertNotIn("blue scarf", details)
+        self.assertEqual(circe_art.command(self.memory, "alpha", "(render Stone)")["image"], route)
+
+    def test_legacy_details_read_embedded_prompt_and_explicit_note_without_inventing(self):
+        ident = self.entity("Stone", ancestry="dwarf")
+        route, image, note = circe_art.art_paths(self.memory, "alpha", "individual", f"npc-{ident}")
+        image.parent.mkdir(parents=True)
+        image.write_bytes(PNG)
+        note.write_text(circe_art.metadata("illustration") +
+                        "Checkpoint: old.safetensors\nLoRA: legacy.safetensors (0.50 / 0.65)\nSeed: 1123\n"
+                        "**Prompt:** fantasy portrait with a scarf", encoding="utf-8")
+        circe_art.command(self.memory, "alpha", "(portrait versions Stone)")
+        with self.memory.connect() as db:
+            version = db.execute("SELECT rowid FROM portrait_versions WHERE route=?", (route,)).fetchone()[0]
+        command = f"(portrait details Stone | {version})"
+        details = circe_art.command(self.memory, "alpha", command)["text"]
+        for field in ("Checkpoint: old.safetensors", "legacy.safetensors (model 0.50, CLIP 0.65)",
+                      "Seed: 1123", "Sampler: unknown", "Reference image: unknown", "Negative prompt\nunknown"):
+            self.assertIn(field, details)
+        graph = circe_art.workflow("embedded positive", 17, "fixture")
+        prompt = b"prompt\x00" + json.dumps(graph).encode()
+        image.write_bytes(PNG[:8] + struct.pack(">I4s", len(prompt), b"tEXt") + prompt +
+                         bytes(4) + struct.pack(">I4s", 0, b"IEND"))
+        embedded = circe_art.command(self.memory, "alpha", command)["text"]
+        self.assertIn("Seed: 17", embedded)
+        self.assertIn("Sampler: euler_ancestral", embedded)
+        self.assertIn("Positive prompt\nembedded positive", embedded)
+        with self.memory.connect() as db:
+            self.assertIsNone(db.execute("SELECT generation FROM portrait_versions WHERE route=?", (route,)).fetchone()[0])
+
+    def test_metadata_404_probes_before_saving_and_retains_previous_on_failure(self):
+        def metadata(path):
+            if "pdv10.safetensors" in path:
+                raise circe_art.models.ComfyHTTPError(path, 404, "")
+            return {"modelspec.architecture": "stable-diffusion-xl-v1-base"}
+        with patch.object(circe_art, "checkpoint_list", return_value=[circe_art.CHECKPOINT, "pdv10.safetensors"]), \
+                patch.object(circe_art, "lora_list", return_value=[circe_art.LORA]), \
+                patch.object(circe_art, "api", side_effect=metadata), \
+                patch.object(circe_art, "probe_models") as probe:
+            probe.side_effect = ValueError("Probe failed")
+            text = circe_art.command(self.memory, "alpha", "(load checkpoint pdv10)")["text"]
+            self.assertIn("Probe failed", text)
+            with self.memory.connect() as db:
+                self.assertEqual(circe_art.configured_models(db, "npc")["checkpoint"], circe_art.CHECKPOINT)
+            probe.side_effect = None
+            text = circe_art.command(self.memory, "alpha", "(load checkpoint PDV10.safetensors)")["text"]
+            self.assertIn("render probe passed", text)
+            with self.memory.connect() as db:
+                self.assertEqual(circe_art.configured_models(db, "npc")["checkpoint"], "pdv10.safetensors")
+                self.assertEqual(circe_art.configured_models(db, "npc")["loras"][0]["name"], circe_art.LORA)
+
+    def test_selects_verified_model_stack_and_isolates_npc_override(self):
+        self.entity("Stone", ancestry="dwarf")
+        checkpoint_names = [circe_art.CHECKPOINT, "SDXL painter", "SD15 sketch"]
+        lora_names = [circe_art.LORA, "Copper Light", "Copper Ink"]
+        def metadata(path):
+            return {"modelspec.architecture": "stable-diffusion-v1" if "SD15" in path else "stable-diffusion-xl-v1-base"}
+        with patch.object(circe_art, "checkpoint_list", return_value=checkpoint_names), \
+                patch.object(circe_art, "lora_list", return_value=lora_names), \
+                patch.object(circe_art, "api", side_effect=metadata), \
+                patch.object(circe_art, "render_image", return_value=PNG) as render:
+            run = lambda text: circe_art.command(self.memory, "alpha", text)["text"]
+            self.assertIn("Which model", run("(load lora copper)"))
+            self.assertIn("Updated npc", run("(load checkpoint painter)"))
+            self.assertIn("Updated npc", run("(load lora copper light | 0.3 | 0.8)"))
+            self.assertIn("Cannot verify", run("(load checkpoint SD15)"))
+            self.assertIn("Updated npc-", run("(unload lora all | npc:Stone)"))
+            self.memory = self.open_memory()
+            circe_art.command(self.memory, "alpha", "(render Stone)")
+            prompt, seed, prefix = render.call_args.args
+            graph = circe_art.workflow(prompt, seed, prefix)
+            self.assertEqual(graph["1"]["inputs"]["ckpt_name"], "SDXL painter")
+            self.assertNotIn("8", graph)
+            with self.memory.connect() as db:
+                prompt.model_config = circe_art.configured_models(db, "npc")
+            graph = circe_art.workflow(prompt, seed, prefix)
+            self.assertEqual(graph["9"]["inputs"]["model"], ["8", 0])
+            self.assertEqual(graph["9"]["inputs"]["strength_model"], 0.3)
+            self.assertEqual(graph["9"]["inputs"]["strength_clip"], 0.8)
+            self.assertEqual(graph["2"]["inputs"]["clip"], ["9", 1])
+
+    def test_reference_uses_installed_input_and_vae_latent(self):
+        self.entity("Stone", ancestry="dwarf", occupation="guard")
+        def inventory(path):
+            if path.startswith("/object_info/"):
+                node = path.rsplit("/", 1)[1]
+                return {node: {"input": {"required": {"image": [["portrait.png"]]}}}}
+            return {"modelspec.architecture": "stable-diffusion-xl-v1-base"}
+        with patch.object(circe_art, "checkpoint_list", return_value=[circe_art.CHECKPOINT]), \
+                patch.object(circe_art, "lora_list", return_value=[circe_art.LORA]), \
+                patch.object(circe_art, "api", side_effect=inventory), \
+                patch.object(circe_art, "render_image", return_value=PNG) as render:
+            self.assertIn("not in", circe_art.command(self.memory, "alpha", "(artwork reference absent.png)")["text"])
+            self.assertIn("Updated", circe_art.command(self.memory, "alpha",
+                                                      "(artwork reference portrait.png | 0.5 | npc:Stone)")["text"])
+            circe_art.command(self.memory, "alpha", "(render Stone)")
+            prompt, seed, prefix = render.call_args.args
+            graph = circe_art.workflow(prompt, seed, prefix)
+            self.assertIn("watch uniform", prompt)
+            self.assertEqual(graph["4"]["class_type"], "VAEEncode")
+            self.assertEqual(graph["20"]["inputs"]["image"], "portrait.png")
+            self.assertEqual(graph["5"]["inputs"]["denoise"], 0.5)
+
+    def test_artwork_defers_submission_during_ollama_activity(self):
+        gpu = circe_art.models.GPUCoordinator()
+        with gpu.gameplay():
+            with self.assertRaises(TimeoutError):
+                gpu.wait("artwork", timeout=0.01)
+        gpu.wait("artwork", timeout=0.01)
+
     def test_regeneration_combines_named_transcript_with_legacy_portrait_metadata(self):
         npc = self.entity("Rusk", alias="Night Watch")
         self.turn("I ask the guard his name.", "The half-orc guard pauses. His one good eye narrows. "

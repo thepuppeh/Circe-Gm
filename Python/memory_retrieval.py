@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from http.client import HTTPConnection, HTTPException
+from artwork_models import GPU
 
 
 def budget(name, default):
@@ -122,17 +123,18 @@ class LocalEmbeddings:
         connection = HTTPConnection("127.0.0.1", 11434, timeout=timeout)
         self.requests += 1
         try:
-            connection.request(
-                "POST", "/api/embed",
-                body=json.dumps({"model": self.model, "input": texts, "keep_alive": "10m", "truncate": True}),
-                headers={"Content-Type": "application/json"},
-            )
-            with connection.getresponse() as response:
-                if response.status != 200:
-                    body = response.read(4096).decode("utf-8", errors="replace")
-                    print(f"Ollama /api/embed model={self.model!r} HTTP {response.status}: {body!r}", flush=True)
-                    return response.status, body
-                return 200, json.load(response)["embeddings"]
+            with GPU.gameplay():
+                connection.request(
+                    "POST", "/api/embed",
+                    body=json.dumps({"model": self.model, "input": texts, "keep_alive": "10m", "truncate": True}),
+                    headers={"Content-Type": "application/json"},
+                )
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        body = response.read(4096).decode("utf-8", errors="replace")
+                        print(f"Ollama /api/embed model={self.model!r} HTTP {response.status}: {body!r}", flush=True)
+                        return response.status, body
+                    return 200, json.load(response)["embeddings"]
         finally:
             connection.close()
 

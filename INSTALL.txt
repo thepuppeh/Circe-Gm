@@ -102,8 +102,8 @@ machine that also hosts an active campaign.
 Verify a test installation
 
 - Open http://127.0.0.1:38765/health and check the reported bridge version
-  against the source in use. The v10.1.0-dev.5 checkpoint reports bridge
-  10.1.0-dev.5 and uses Foundry module 9.2.0.
+  against the source in use. The v10.1.0-dev.6 checkpoint reports bridge
+  10.1.0-dev.6 and uses Foundry module 9.3.0.
 - In the test world, bind a disposable actor with /circe bind <actor name>.
   Try (character sheet), (my inventory), (memory status), and a narrated turn.
 - If configured, try (lore status) and (render status). Confirm potion use
@@ -126,6 +126,7 @@ Verify a test installation
   detail, consistency, and prompt guidance for the test world. Restart
   Foundry and verify the same settings. In the test campaign, try
   (portrait profile NAME), (render again NAME), (portrait versions NAME),
+  (portrait details NAME | ID),
   and (portrait restore NAME | ID). Lock the preferred portrait and
   verify a new render adds a version while the preferred image stays selected.
 
@@ -149,6 +150,18 @@ Keep the campaign database and exported illustration files together during
 backup and rollback. Existing portrait routes and PNG files remain valid.
 The existing ComfyUI checkpoint and portrait LoRA configuration still apply.
 See README.md for portrait commands and the confirmed-adult coverage rule.
+
+The v10.1.0-dev.6 upgrade adds a SQLite table for artwork model selections.
+Existing portraits and campaign records are preserved. In a disposable world,
+verify (list checkpoints), (list loras), and (artwork status). Use the
+Foundry world sliders or (load lora NAME | MODEL | CLIP) to compare render
+strengths. Check (artwork status npc:NAME) after a bridge restart. Workflow
+choices use files already installed in ComfyUI. For img2img references, use
+an image already in ComfyUI's input inventory and review its contents before
+selecting it. Use (artwork priority gameplay) for the longest idle delay.
+If an installed checkpoint or LoRA has no metadata, selection waits for a
+small ComfyUI compatibility render. Wait for the ComfyUI queue to clear
+before switching. A failed test preserves the previous workflow.
 
 The bridge treats NPCs that already exist when the artwork schema is added
 as established. Their existing portraits stay reusable through names and

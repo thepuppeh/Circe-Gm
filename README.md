@@ -4,9 +4,9 @@ Circe is a local AI gamemaster prototype for Pathfinder 2e. Foundry VTT supplies
 
 Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure local paths, and check the bridge and Foundry connection. The project is still in development.
 
-## v10.1.0-dev.5
+## v10.1.0-dev.6
 
-This development checkpoint pairs bridge `10.1.0-dev.5` (reported by `/health`) with Foundry module `9.2.0` for Foundry VTT 13. It adds persistent portrait profiles, Foundry artwork preferences, and portrait version management. Back up the campaign database before upgrading and verify the migration using a copy. [Upgrade and recovery](INSTALL.txt) · [Changelog](CHANGELOG.md)
+This development checkpoint pairs bridge `10.1.0-dev.6` (reported by `/health`) with Foundry module `9.3.0` for Foundry VTT 13. It adds persistent ComfyUI workflow selections, reference-image guidance, and GPU-aware artwork scheduling. Back up the campaign database before upgrading and verify the migration using a copy. [Upgrade and recovery](INSTALL.txt) · [Changelog](CHANGELOG.md)
 
 ## Source layout
 
@@ -26,6 +26,8 @@ The bridge selects `PF2eFoundryAdapter` in Python. Its contract covers adapter i
 SQLite holds authoritative campaign memory. Obsidian is an export view. Recent dialogue supplies scene context, exact names and aliases select relevant entities, and explicit recall searches bounded historical summaries. Foundry remains authoritative for actor state. PF2e prompt guidance does not implement deterministic rules validation.
 
 ## Memory retrieval
+
+Put table talk or commands in parentheses. Circe answers ordinary parenthesized questions out of character and suggests likely corrections for command typos. In a mixed message such as `I inspect the lock. (What skill applies?)`, Circe handles the question separately and saves only the in-character action and its narration. Explicit maintenance commands such as `(correct NAME: PROPERTY is VALUE)` still update the selected record with an audit entry and leave the scene untouched.
 
 The bridge uses the current utterance and recent scene to choose sources without a generative routing call. Ordinary turns use scene dialogue, relevant campaign facts, and a compact live Foundry snapshot. Recollection can also search past event summaries. Explicit rules and published-lore requests can search the local PDF index, as can travel to a new named destination. Published PDF results stay separate from campaign events.
 
@@ -95,14 +97,37 @@ Use the following commands in Foundry. Names and aliases resolve to the same NPC
 | `(portrait profile NAME)` | Show established visual facts and overrides. |
 | `(portrait profile NAME \| {"appearance":{"hair":"silver"},"settings":{"detail":"high"}})` | Replace the supplied override maps. Use an empty object to clear a map. Appearance overrides affect artwork and leave campaign facts intact. |
 | `(render again NAME \| blue scarf, soft side lighting)` | Queue a new seed with one-time prompt guidance. Remove the pipe and guidance for an ordinary regeneration. |
-| `(portrait versions NAME)` | List saved versions, including the preferred version and its lock state. |
+| `(portrait versions NAME)` | List version IDs, current and lock status, checkpoints, LoRAs and strengths, and seeds. |
+| `(portrait details NAME \| ID)` | Show the version's prompts, checkpoint, LoRAs, seed, sampler, steps, CFG, resolution, and reference image. |
 | `(portrait prompt NAME)`, `(portrait prompt NAME \| ID)` | Show the recorded positive and negative prompts for the preferred or specified version. |
 | `(portrait restore NAME \| ID)` | Select a previous image without rendering again, including while locked. |
 | `(portrait lock NAME)`, `(portrait unlock NAME)` | Freeze or release the preferred image. A render while locked adds a version without replacing the preferred one. |
 
 NPC portraits, species art, and environments use distinct prompt profiles. Regenerations keep established visual facts where available. Character consistency also reuses previously recorded visual fields that no longer appear in memory. Different seeds can still produce different faces and details. ComfyUI outputs are model-dependent and are not reviewed automatically. Older Foundry clients retain the original synchronous manual render path.
 
+New portrait versions store the workflow settings used at render time. Later changes to model defaults, LoRA strengths, or NPC settings leave that snapshot intact. Older versions can recover recorded fields from their PNG or illustration note. Missing fields are shown as `unknown`.
+
 For older NPC records with sparse facts, regeneration can recover attributed physical details from saved narration and prior portrait metadata. Recovered details stay in the artwork profile. If no supported appearance is available, the bridge asks for an appearance override or an indexed description before rendering.
+
+### ComfyUI workflow selection
+
+| Foundry chat command | Result |
+| --- | --- |
+| `(list checkpoints)`, `(list loras)` | Read the installed inventory from ComfyUI. |
+| `(load checkpoint NAME \| SCOPE)` | Select a compatible installed checkpoint. |
+| `(load lora NAME \| MODEL \| CLIP \| SCOPE)` | Add or update a LoRA in the ordered stack. One strength sets both inputs. Omit both strengths to use 0.60 and 0.65. |
+| `(unload lora NAME \| SCOPE)` | Remove a LoRA. Use `all` to disable the stack. |
+| `(artwork reference IMAGE \| DENOISE \| SCOPE)` | Guide generation using an existing ComfyUI input image and img2img. Use `off` as the image to disable it. Denoise defaults to 0.60 and lower values retain more of the reference. |
+| `(artwork status)`, `(artwork status npc:NAME)` | Show SQLite model selections, scheduler priority, and bridge and ComfyUI queue counts. |
+| `(artwork priority gameplay)` | Set the idle delay before artwork submits. `gameplay` waits three seconds, `balanced` waits one second, and `artwork` submits as soon as Ollama is idle. |
+
+Omit the scope to update the NPC defaults, or use `npc`, `creature`, `environment`, or `npc:NAME`. Supply an empty field when skipping a positional argument, as in `(artwork reference off \| \| npc:Varek)`. Names are matched case-insensitively. A partial name with several matches returns the choices. Choices are saved in SQLite and apply to subsequent renders. Foundry's optional model and CLIP sliders override the default stack strengths for that world. An explicitly configured NPC stack keeps its own strengths.
+
+The bridge checks installed files and architecture metadata for new combinations. ComfyUI can return HTTP 404 from its metadata endpoint for an installed file. When metadata is unavailable, the bridge runs a small compatibility render before saving the selection. A failed or busy probe leaves the previous selection active. A successful probe confirms execution, while artistic compatibility remains model-dependent. Keep compatible checkpoints and LoRAs in ComfyUI's model directories. The bridge supports up to four LoRAs and leaves model installation to the operator. Reference guidance needs a compatible workflow and an image already in ComfyUI's input inventory.
+
+Established clothing and equipment take priority. When unspecified, the portrait prompt uses practical fantasy clothing and gear appropriate to the recorded occupation and culture. Inferred wardrobe details are prompt guidance only.
+
+One bridge render runs at a time, with queued manual renders ahead of automatic work. Artwork waits for active Ollama requests before submitting and defers while ComfyUI already has work. Narration can continue after a render starts. The bridge cannot preempt GPU work already running or control VRAM allocation by either service.
 
 ## Development
 

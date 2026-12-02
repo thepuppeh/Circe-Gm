@@ -1,0 +1,67 @@
+"""Split parenthesized chat from in-character actions before model routing."""
+from difflib import SequenceMatcher
+import re
+
+
+COMMANDS = (
+    "list loras", "list checkpoints", "load lora", "unload lora", "load checkpoint",
+    "artwork status", "artwork priority", "artwork reference", "render status", "render again", "render",
+    "portrait profile", "portrait versions", "portrait details", "portrait prompt", "portrait restore", "portrait lock", "portrait unlock",
+    "auto art on", "auto art off", "auto art status", "memory status", "memory route", "memory retry",
+    "memory conflicts", "memory backups", "scene status", "scene repair", "pdf status", "pdf search",
+    "lore status", "lore search", "character sheet", "character", "inventory", "history", "location", "sheet", "pdf",
+    "recall", "rename npc", "merge npc", "hide npc", "restore npc",
+)
+
+
+def split_message(text):
+    """Return one RP turn and separately ordered OOC units."""
+    # This legacy shorthand deliberately takes a subject outside its parentheses.
+    if re.fullmatch(r"\(\s*history\s*\)\s+[^()]+", text, re.I):
+        return "", [text]
+    narrative, ooc = [], []
+    start = depth = 0
+    quoted = escaped = False
+    for index, character in enumerate(text):
+        if depth and (quoted or character == '"'):
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                quoted = not quoted
+            continue
+        if character == "(":
+            if not depth:
+                narrative.append(text[start:index].strip())
+                start = index
+            depth += 1
+        elif character == ")" and depth:
+            depth -= 1
+            if not depth:
+                ooc.append(text[start:index + 1])
+                start = index + 1
+    if depth:
+        ooc.append(text[start:].strip())
+    else:
+        narrative.append(text[start:].strip())
+    return " ".join(filter(None, narrative)), ooc
+
+
+def suggestion(text):
+    inner = text.strip().removeprefix("(").removesuffix(")").strip()
+    if "?" in inner or re.match(r"^(?:what|when|where|why|how|who|can|could|does|do|is|are|should|please)\b", inner, re.I):
+        return ""
+    words = list(re.finditer(r"[^\s|]+", inner))
+    best = (0.0, "")
+    for command in COMMANDS:
+        count = len(command.split())
+        if count > len(words):
+            continue
+        prefix = " ".join(match[0].casefold() for match in words[:count])
+        if prefix == command:
+            continue
+        similarity = SequenceMatcher(None, command, prefix).ratio()
+        if similarity > best[0]:
+            best = similarity, command + inner[words[count - 1].end():]
+    return f"Did you mean ({best[1]})?" if best[0] >= 0.79 else ""
