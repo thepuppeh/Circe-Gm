@@ -4,7 +4,28 @@ Versions identify Circe repository releases. Foundry module and bridge runtime v
 
 ## Unreleased
 
-### Proposed v10.1.0-dev.3 checkpoint
+## v10.1.0-dev.4 — 2026-12-02
+
+- Bridge `10.1.0-dev.4`, Foundry module `9.1.0`.
+- Persist scene location, NPC presence, conversations, and unresolved events in SQLite. Scope routine retrieval to the current scene and keep cross-scene history available on request.
+- Recognize confirmed arrivals described through entry and interior narration, and resolve quote-first introductions as conversations. Repair recently misclassified active scenes from their saved transcripts.
+- Store travel intent separately from confirmed departure and arrival. Reuse the existing memory extraction request for evidence-backed scene observations and recover misclassified compound journeys.
+- Commit validated scene changes with the narration before background indexing. Track conversation independently and add manual recovery for recent saved turns.
+- Resolve attributed NPC self-introductions during the scene update. Keep a spoken title as a lookup alias, promote an active unnamed NPC in place, and refresh the roster and conversation before indexing finishes.
+- Identify NPCs from unsolicited introductions, introductions by another participant, and confirmed direct contact. Use the in-scene identity for fact extraction and portrait lookup.
+- Assess scene changes from the completed GM narration using numbered evidence excerpts. Trace scene proposals, validation, and committed SQLite state in the bridge console.
+- Keep place names and their narrated parent locations intact. Reject order words as locations and use a described interior when it identifies the room entered.
+- Retry narration once when it duplicates a recent response to a different player action. Keep supported scene changes when the scene assessor fails or times out.
+- Group repetitive event summaries while retaining all transcripts, evidence, and source turn links.
+- Add configurable daily backup retention, verified recovery into a new SQLite file, and scene and memory diagnostics.
+- Add a reproducible 10,000-exchange stress test for database size, retrieval latency, context size, and accuracy.
+
+### Upgrade and known limitations
+
+- The bridge adds scene tracking tables and updates to existing SQLite databases. Take a consistent backup before upgrading and verify the upgrade on a campaign copy. See [INSTALL.txt](INSTALL.txt) for upgrade and recovery steps.
+- Indirect or ambiguous introductions can leave an NPC unnamed, omit them from the roster, or leave separate records. Generated narration can repeat itself, invent details, or contradict established facts. Scene evidence validation checks what the completed narration supports. It cannot verify the narration against official lore or the wider campaign.
+
+## v10.1.0-dev.3
 
 - Protect stable facts from accidental overwrites and preserve the source history of changing circumstances. Record contradictions with the earlier and incoming turns, and accept explicit, sourced player corrections.
 - Track observed facts, witnessed events, NPC claims, rumours, and assumptions separately. Use the same evidence in concise history and recap replies.

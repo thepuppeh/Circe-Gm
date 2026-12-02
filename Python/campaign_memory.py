@@ -7,10 +7,12 @@ import shutil
 import threading
 import hashlib
 import time
-from datetime import date
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, closing
+from contextlib import contextmanager
 from pathlib import Path
+from campaign_scene import SceneStore, departure_intent, merge_actor, place_key, travel_destination
+from memory_backup import daily_snapshots, retention, startup_backups
+from scene_protocol import label_key, named_introduction, validate_scene
 from memory_evidence import (
     Evidence, SCHEMA as EVIDENCE_SCHEMA, NEGATED, PAST, classify_span, contains, evidence_span,
     interacted, save_conflict, save_evidence, validate_fact,
@@ -304,7 +306,11 @@ FACT_SCHEMA = {
         "assumptions": {"type": "array", "items": {"type": "object", "properties": {
             "quote": {"type": "string"}
         }, "required": ["quote"]}},
-        "private_hook": {"type": "string"}
+        "private_hook": {"type": "string"},
+        "scene_updates": {"type": "array", "items": {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": ["arrival", "departure", "conversation"]},
+            "subject": {"type": "string"}, "evidence": {"type": "string"}
+        }, "required": ["kind", "subject", "evidence"]}}
     },
     "required": ["entities", "event", "private_hook"]
 }
@@ -395,25 +401,7 @@ class CampaignMemory:
         self.queued_turns = set()
         self.lock = threading.RLock()
         if self.db.exists():
-            backup = self.base / "circe-campaign.before-v4.sqlite3"
-            if not backup.exists():
-                original = sqlite3.connect(self.db)
-                copy = sqlite3.connect(backup)
-                try:
-                    original.backup(copy)
-                finally:
-                    copy.close()
-                    original.close()
-        # SQLite's backup API includes committed WAL data. One snapshot per day.
-        if self.db.exists():
-            backup_dir = self.base / "backups"
-            backup_dir.mkdir(exist_ok=True)
-            daily = backup_dir / ("campaign-" + date.today().isoformat() + ".sqlite3")
-            if not daily.exists():
-                tmp = daily.with_suffix(".tmp")
-                with closing(sqlite3.connect(self.db)) as source, closing(sqlite3.connect(tmp)) as target:
-                    source.backup(target)
-                tmp.replace(daily)
+            startup_backups(self.db, self.base / "backups")
         self._projection = {}
         self.last_route = {}
         with self.connect() as db:
@@ -482,6 +470,7 @@ class CampaignMemory:
             db.executescript(EVIDENCE_SCHEMA)
 
         model = os.environ.get("CIRCE_EMBED_MODEL", "").strip()
+        self.scenes = SceneStore(self.connect)
         self.event_search = EventSearch(self.connect, embedder or (LocalEmbeddings(model) if model else None))
 
     @contextmanager
@@ -593,6 +582,7 @@ class CampaignMemory:
         if old["id"] == canonical["id"]:
             return
         source, target = old["id"], canonical["id"]
+        merge_actor(db, source, target)
         db.execute("UPDATE entity_id_sequence SET last_id=max(last_id,?) WHERE id=1", (source,))
         if category == "npc":
             db.execute("""
@@ -695,7 +685,7 @@ class CampaignMemory:
                 hits[row["id"]]=score
         return sorted(hits,key=hits.get,reverse=True)[:limit]
 
-    def resolve_reference(self, campaign, text, recent, entities, direct, source):
+    def resolve_reference(self, campaign, text, recent, entities, direct, source, scene=None):
         """Resolve only a uniquely supported recent antecedent."""
         pronoun = re.search(r"\b(he|him|his|she|her|hers|they|them|their)\b", text, re.I)
         place = re.search(r"\b(?:here|there|this (?:place|town|room|tavern)|that place)\b", text, re.I)
@@ -704,9 +694,17 @@ class CampaignMemory:
             return None
         if source and source not in {category, "history"}:
             return None
-        for turn in reversed(recent):
-            scene = turn["player"] + " " + turn["gm"]
-            hits = self.matching_ids(campaign, scene, category=category)
+        if scene and category == "location":
+            locations = self.entities(campaign, self.matching_ids(campaign, scene["location"], category="location"))
+            return next((e for e in locations if e["name"].casefold() == scene["location"].casefold()), None)
+        active_ids = set(scene["actor_ids"]) if scene else None
+        references = [turn["player"] + " " + turn["gm"] for turn in reversed(recent)]
+        if scene and category == "npc" and len(scene["conversation"]) == 1:
+            references.append(scene["conversation"][0])
+        for reference in references:
+            hits = self.matching_ids(campaign, reference, category=category)
+            if active_ids is not None and category == "npc":
+                hits = [eid for eid in hits if eid in active_ids]
             candidates = self.entities(campaign, hits)
             if pronoun:
                 groups = ({"he", "him", "his", "male", "man"}, {"she", "her", "hers", "female", "woman"},
@@ -774,7 +772,17 @@ class CampaignMemory:
         started = time.perf_counter()
         provider = self.event_search.embedder
         requests_before = provider.requests if isinstance(provider, LocalEmbeddings) else None
-        recent = self.recent(campaign, fallback)
+        scene_state = self.scenes.snapshot(campaign)
+        destination = travel_destination(player) if source is None else ""
+        if destination:
+            with self.connect() as db:
+                target = self.find_entity(db, campaign, "location", destination, include_alias=True)
+            if target:
+                destination = target["name"]
+        intended_travel = bool(destination or (source is None and departure_intent(player)))
+        moving = bool(scene_state and intended_travel
+                      and (not destination or place_key(destination) != place_key(scene_state["location"])))
+        recent = ([] if moving else scene_state["history"]) if scene_state else self.recent(campaign, fallback)
         history_budget = budget("CIRCE_HISTORY_CONTEXT_CHARS", 6000)
         history = list(reversed(fit(reversed(recent), history_budget)))
         recent_scene = " ".join(t["player"] + " " + t["gm"] for t in recent[-2:])
@@ -785,10 +793,16 @@ class CampaignMemory:
             r"last (?:week|month|year)|what happened|campaign recap|(?:where|when) did we|"
             r"have we (?:met|seen|been)|we (?:learned|discovered|encountered))\b",
             player, re.I) or (direct and re.search(r"\bhistory of\b", player, re.I))))
-        nearby = self.matching_ids(campaign, recent_scene, 4, category)
+        if scene_state:
+            nearby = [] if moving else (
+                (scene_state["actor_ids"][:6] if category != "location" else [])
+                + (self.matching_ids(campaign, scene_state["location"], 1, "location") if category != "npc" else [])
+            )
+        else:
+            nearby = self.matching_ids(campaign, recent_scene, 4, category)
         ids = list(dict.fromkeys(direct + nearby))
         entities = {e["id"]: e for e in self.entities(campaign, ids)}
-        reference = self.resolve_reference(campaign, player, recent, entities, direct, source)
+        reference = None if moving else self.resolve_reference(campaign, player, recent, entities, direct, source, scene_state)
         focus = list(direct)
         ranks = {eid: (1.0, "name or alias") for eid in direct}
         if reference:
@@ -917,17 +931,37 @@ class CampaignMemory:
         if profile_mode == "hybrid":
             mode = "hybrid"
         hooks = []
-        if source is None:
+        if source is None and not moving:
             with self.connect() as db:
                 hooks = [r["private_hook"][:500] for r in db.execute(
-                    "SELECT private_hook FROM turns WHERE campaign=? AND processed=1 ORDER BY id DESC LIMIT 2",
-                    (campaign,)) if r["private_hook"]]
+                    """SELECT t.private_hook FROM turns t WHERE t.campaign=? AND t.processed=1
+                    AND (? IS NULL OR EXISTS(SELECT 1 FROM campaign_scene_turns s WHERE s.turn_id=t.id AND s.scene_id=?))
+                    ORDER BY t.id DESC LIMIT 2""",
+                    (campaign, scene_state["id"] if scene_state else None, scene_state["id"] if scene_state else None)
+                ) if r["private_hook"]]
 
         public = {"established_entities": [], "recent_events": [],
                   "retrieval_mode": "recollection" if recall else "current scene",
                   "context_note": "Recent mentions and resolved references are scene clues. Verify actual presence."}
         private = {"tentative_future_hooks": []}
         remaining = budget("CIRCE_MEMORY_CONTEXT_CHARS", 6500) - size(public) - size(private)
+        if scene_state and source is None:
+            scene_summary = {
+                "current_location": scene_state["location"],
+                "active_npcs": [] if moving else scene_state["actors"][:8],
+                "conversation": [] if moving else scene_state["conversation"][:4],
+                "open_events": [] if moving else [
+                    row["topic"] for row in scene_state["open_events"] if row["scene_id"] == scene_state["id"]
+                ][:4],
+            }
+            if moving:
+                scene_summary["proposed_destination"] = destination
+            if scene_state["in_transit"]:
+                scene_summary["in_transit"] = True
+            cost = size({"scene": scene_summary})
+            if cost <= remaining:
+                public["scene"] = scene_summary
+                remaining -= cost
         if recall:
             event_budget = remaining if not ranked else remaining * 3 // 5 if source == "history" else remaining * 2 // 5
             events = fit([event for event, _ in historical], max(2, event_budget + 2))
@@ -953,6 +987,9 @@ class CampaignMemory:
             "ms": round((time.perf_counter() - started) * 1000, 1),
             "context_chars": size(public) + size(private) + (size(history) if source is None else 0),
         }
+        if scene_state:
+            self.last_route[campaign]["scene_id"] = scene_state["id"]
+        self.last_route[campaign]["travel_intent"] = intended_travel
         if isinstance(provider, LocalEmbeddings) and (recall or profile_mode == "hybrid"):
             self.last_route[campaign]["embedding"] = (
                 "cache reused" if mode == "hybrid" and provider.requests == requests_before else provider.last_status
@@ -973,6 +1010,25 @@ class CampaignMemory:
                 shutil.move(str(path),str(dest))
 
     def command(self, campaign, text):
+        if re.fullmatch(r"\(\s*scene(?:\s+status)?\s*\)", text, re.I):
+            scene = self.scenes.snapshot(campaign)
+            if not scene:
+                return "No tracked scene yet. Scene tracking starts with the next narrated exchange."
+            events = [f"- #{row['id']} {row['topic']} (turn {row['source_turn']})" for row in scene["open_events"]]
+            return "\n".join([
+                f"Scene {scene['id']} (from turn {scene['started_turn']})",
+                "Location: " + (scene["location"] or ("in transit" if scene["in_transit"] else "unconfirmed")),
+                "Active NPCs: " + (", ".join(scene["actors"]) or "none confirmed"),
+                "Conversation: " + (", ".join(scene["conversation"]) or "none active"),
+                "Unresolved campaign events: " + ("" if events else "none tracked"),
+                *events,
+            ])
+        if re.fullmatch(r"\(\s*memory backups\s*\)", text, re.I):
+            snapshots = daily_snapshots(self.base / "backups")
+            keep = retention()
+            policy = str(keep) + " daily snapshots" if keep else "keep all daily snapshots"
+            latest = snapshots[0].name if snapshots else "none yet"
+            return f"SQLite backups: {len(snapshots)} daily snapshots. Retention: {policy}. Latest: {latest}."
         if re.fullmatch(r"\(\s*memory route\s*\)",text,re.I):
             return "Last memory route: " + json.dumps(self.last_route.get(campaign,{}),ensure_ascii=False)
         if re.fullmatch(r"\(\s*memory conflicts\s*\)", text, re.I):
@@ -1068,8 +1124,14 @@ class CampaignMemory:
                     SELECT count(*) FROM memory_extraction_failures f JOIN turns t ON t.id=f.turn_id
                     WHERE t.campaign=? AND t.processed=0
                 """, (campaign,)).fetchone()[0]
+                groups, summaries = db.execute("""
+                    SELECT count(DISTINCT g.id),count(m.turn_id) FROM memory_event_groups g
+                    JOIN memory_event_members m ON m.group_id=g.id WHERE g.campaign=?
+                """, (campaign,)).fetchone()
                 return (f"Memory: {turn_count} saved exchanges, {indexed} indexed, {count} known entities. "
-                        f"{turn_count-indexed} pending ({failed} awaiting retry). Player notes: {self.player}")
+                        f"{turn_count-indexed} pending ({failed} awaiting retry). "
+                        f"{summaries} event summaries in {groups} groups. SQLite file: {self.db.stat().st_size} bytes. "
+                        f"Player notes: {self.player}")
             if re.fullmatch(r"\(\s*(show (my )?known npcs|known npcs)\s*\)", text, re.I):
                 names = [e["name"] for e in self.entities(campaign) if e["category"] == "npc"]
                 return "Known NPCs:\n" + "\n".join("- " + n for n in names) if names else "No NPCs indexed yet."
@@ -1079,11 +1141,132 @@ class CampaignMemory:
                 return "Recent campaign events:\n" + answer if answer else "No campaign events indexed yet."
         return None
 
-    def record(self, campaign, player, gm, extractor):
+    def record(self, campaign, player, gm, extractor, *, scene_metadata=None):
         with self.connect() as db:
-            turn_id = db.execute("INSERT INTO turns(campaign,player,gm) VALUES(?,?,?)", (campaign, player, gm)).lastrowid
+            turn_id = self.store_turn(db, campaign, player, gm, scene_metadata=scene_metadata)
+            projection = None if scene_metadata is None else db.execute("""
+                SELECT s.id,s.location,s.in_transit,u.movement,f.speaker
+                FROM campaign_scene_turns t JOIN campaign_scenes s ON s.id=t.scene_id
+                JOIN campaign_scene_updates u ON u.turn_id=t.turn_id
+                LEFT JOIN campaign_scene_focus f ON f.scene_id=s.id
+                WHERE t.turn_id=?
+            """, (turn_id,)).fetchone()
+        if scene_metadata is not None:
+            print("Scene persistence:", json.dumps({
+                "campaign": campaign, "turn": turn_id, "committed": dict(projection) if projection else None
+            }), flush=True)
         self.queue_extraction(turn_id, extractor)
         return turn_id
+
+    def store_turn(self, db, campaign, player, gm, *, scene_metadata=None):
+        turn_id = db.execute("INSERT INTO turns(campaign,player,gm) VALUES(?,?,?)", (campaign, player, gm)).lastrowid
+        db.execute("SAVEPOINT scene_projection")
+        try:
+            self.scenes.record(db, campaign, turn_id, player, gm, scene_metadata)
+            self.project_introduction(db, campaign, turn_id, player, gm)
+        except Exception as error:
+            db.execute("ROLLBACK TO scene_projection")
+            print(f"Scene projection deferred for turn {turn_id}: {error}", flush=True)
+        finally:
+            db.execute("RELEASE scene_projection")
+        return turn_id
+
+    def project_introduction(self, db, campaign, turn_id, player, gm):
+        introduction = named_introduction(player, gm)
+        if not introduction:
+            return
+        scene = self.scenes.active(db, campaign)
+        if not scene or scene["last_turn"] != turn_id:
+            return
+        canonical, proof = introduction.name, introduction.evidence
+        labels = tuple(dict.fromkeys((canonical, *introduction.aliases)))
+        focus = db.execute("SELECT speaker,turn_id FROM campaign_scene_focus WHERE scene_id=?", (scene["id"],)).fetchone()
+        role = introduction.role or (focus["speaker"] if focus and (
+            focus["turn_id"] == turn_id or evidence_span(gm, focus["speaker"])
+        ) else "")
+        role_pattern = re.compile(r"(?i:the|an?) [a-z][\w -]{0,70}")
+        role_match = role_pattern.fullmatch(role)
+        if not role_match:
+            previous = db.execute("""
+                SELECT json_extract(s.payload,'$.speaker') AS speaker
+                FROM campaign_scene_turns t JOIN campaign_scene_signals s ON s.turn_id=t.turn_id
+                WHERE t.scene_id=? AND t.turn_id<? AND json_extract(s.payload,'$.conversation') IS NOT NULL
+                ORDER BY t.turn_id DESC LIMIT 1
+            """, (scene["id"], turn_id)).fetchone()
+            if previous and role_pattern.fullmatch(previous["speaker"] or "") and evidence_span(gm, previous["speaker"]):
+                role = previous["speaker"]
+                role_match = True
+        placeholders = ",".join("?" for _ in labels)
+        candidates = db.execute(f"""
+            SELECT DISTINCT e.* FROM entities e LEFT JOIN aliases a ON a.entity_id=e.id
+            WHERE e.campaign=? AND e.category='npc'
+            AND (e.name IN ({placeholders}) OR a.alias IN ({placeholders}))
+        """, (campaign, *labels, *labels)).fetchall()
+        placeholder = self.find_entity(db, campaign, "npc", role) if role_match else None
+        if placeholder and not db.execute("SELECT 1 FROM campaign_scene_actors WHERE scene_id=? AND entity_id=? AND present=1",
+                                          (scene["id"], placeholder["id"])).fetchone():
+            placeholder = None
+        if len(candidates) > 1 or (candidates and placeholder):
+            return
+        if candidates and not db.execute("""
+            SELECT 1 FROM campaign_scene_actors a JOIN campaign_scenes s ON s.id=a.scene_id
+            WHERE a.entity_id=? AND a.present=1 AND (s.id=? OR (s.campaign=? AND s.ended_turn=?))
+        """, (candidates[0]["id"], scene["id"], campaign, turn_id)).fetchone():
+            return
+        if candidates or placeholder:
+            entity = candidates[0] if candidates else placeholder
+            if db.execute("SELECT 1 FROM hidden_entities WHERE entity_id=?", (entity["id"],)).fetchone():
+                return
+            if placeholder:
+                # The description is local to this encounter and cannot identify future sailors.
+                db.execute("UPDATE entities SET name=? WHERE id=?", (canonical, entity["id"]))
+            else:
+                canonical = entity["name"]
+            eid = entity["id"]
+        else:
+            db.execute("UPDATE entity_id_sequence SET last_id=max(last_id,(SELECT COALESCE(max(id),0) FROM entities))+1 WHERE id=1")
+            eid = db.execute("""
+                INSERT INTO entities(id,campaign,category,name,updated,first_encounter)
+                SELECT last_id,?,?,?,?,? FROM entity_id_sequence WHERE id=1 RETURNING id
+            """, (campaign, "npc", canonical, turn_id, turn_id)).fetchone()[0]
+        for label in labels:
+            if label.casefold() != canonical.casefold():
+                db.execute("INSERT OR IGNORE INTO aliases VALUES(?,?)", (eid, label))
+        signal = {**(self.scenes.signal(db, turn_id) or {}), "conversation": "focus",
+                  "speaker": canonical, "conversation_evidence": proof, "introduced_entity": eid,
+                  "introduced_role": role if role_match else ""}
+        db.execute("INSERT OR REPLACE INTO campaign_scene_signals VALUES(?,?)", (turn_id, json.dumps(signal)))
+        self.scenes.project_focus(db, scene["id"], turn_id, scene["step"])
+        db.execute("""
+            INSERT INTO campaign_scene_actors VALUES(?,?,1,?,?)
+            ON CONFLICT(scene_id,entity_id) DO UPDATE SET present=1,last_turn=excluded.last_turn,
+                conversation_step=excluded.conversation_step
+        """, (scene["id"], eid, turn_id, scene["step"]))
+        print(f"Scene introduction: turn={turn_id}, entity={eid}, name={canonical}", flush=True)
+
+    def repair_scene(self, campaign, turn_id, assessor):
+        """Review a saved exchange outside the writer transaction, then commit if still current."""
+        with self.connect() as db:
+            scene = self.scenes.active(db, campaign)
+            row = db.execute("""
+                SELECT t.player,t.gm,m.step FROM turns t JOIN campaign_scene_turns m ON m.turn_id=t.id
+                WHERE t.id=? AND t.campaign=? AND m.scene_id=?
+            """, (turn_id, campaign, scene["id"] if scene else None)).fetchone()
+        if not row or row["step"] < scene["step"] - 3:
+            return "Choose one of the last four exchanges in the current scene."
+        introduction = turn_id == scene["last_turn"] and named_introduction(row["player"], row["gm"])
+        proposal = {} if introduction else assessor(row["player"], row["gm"], scene["location"])
+        if not validate_scene(row["gm"], proposal) and not introduction:
+            return f"No supported scene change found in turn {turn_id}."
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.scenes.active(db, campaign)
+            if not current or (current["id"], current["last_turn"]) != (scene["id"], scene["last_turn"]):
+                return "The scene changed during review. No repair was applied."
+            self.scenes.save_signal(db, turn_id, row["gm"], proposal)
+            self.scenes.reconcile(db, campaign, turn_id, repair=True)
+            self.project_introduction(db, campaign, turn_id, row["player"], row["gm"])
+        return f"Reviewed saved turn {turn_id}.\n" + self.command(campaign, "(scene status)")
 
     def queue_extraction(self, turn_id, extractor):
         with self.pending_lock:
@@ -1206,11 +1389,20 @@ class CampaignMemory:
             # Supply the archivist with prior public records and the actual preceding scene.
             with self.connect() as db:
                 preceding = db.execute("SELECT player,gm FROM turns WHERE campaign=? AND id<? ORDER BY id DESC LIMIT 3", (campaign,turn_id)).fetchall()
+                signal = self.scenes.signal(db, turn_id) or {}
             query = turn["player"] + " " + turn["gm"] + " " + " ".join(r["gm"] for r in preceding)
             ids=self.matching_ids(campaign,query,6)
             known=self.entities(campaign,ids)
             compact = [{"name": e["name"], "category": e["category"], "aliases": e["aliases"], "facts": prioritized_facts(e["facts"],12,160)} for e in known]
-            result = extractor(EXTRACT_PROMPT, json.dumps({"player": turn["player"], "gm": turn["gm"], "preceding_scene": [{"player":r["player"][:800],"gm":r["gm"][:1000]} for r in reversed(preceding)], "known_entities": compact}, ensure_ascii=False), FACT_SCHEMA)
+            payload = {"player": turn["player"], "gm": turn["gm"],
+                       "preceding_scene": [{"player": row["player"][:800], "gm": row["gm"][:1000]}
+                                           for row in reversed(preceding)], "known_entities": compact}
+            prompt = EXTRACT_PROMPT
+            if signal.get("introduced_entity"):
+                payload["introduced_npc"] = {"name": signal["speaker"], "role": signal.get("introduced_role", ""),
+                                             "evidence": signal["conversation_evidence"]}
+                prompt += "\nUse introduced_npc.name for the identified participant. The role applies only to this exchange. Keep facts grounded in exact evidence."
+            result = extractor(prompt, json.dumps(payload, ensure_ascii=False), FACT_SCHEMA)
             if not isinstance(result, dict) or not isinstance(result.get("entities"), list):
                 raise ValueError("Invalid memory extraction")
             correction = bool(re.fullmatch(r"\s*\(\s*(?:correct|retcon)\b[\s\S]+\)\s*", turn["player"], re.I))
@@ -1226,6 +1418,7 @@ class CampaignMemory:
                 if db.execute("SELECT processed FROM turns WHERE id=?", (turn_id,)).fetchone()[0]:
                     return
                 processed = []
+                signal = self.scenes.signal(db, turn_id) or {}
                 for entity in result["entities"][:12]:
                     if not isinstance(entity, dict) or entity.get("category") not in CATEGORIES:
                         continue
@@ -1237,7 +1430,11 @@ class CampaignMemory:
                     proposed = entity.get("aliases") or []
                     incoming = entity.get("facts") or []
                     if category == "npc":
-                        name = self.full_npc_name(db, campaign, name, turn["gm"], scene)
+                        role = signal.get("introduced_role", "")
+                        if role and label_key(name) == label_key(role):
+                            name = signal["speaker"]
+                        else:
+                            name = self.full_npc_name(db, campaign, name, turn["gm"], scene)
                     evidence = plain(entity.get("evidence"), 350)
                     contact = (category == "npc" and entity.get("relevance") in {"direct", "plot"}
                                and entity.get("importance") != "background"
@@ -1310,6 +1507,8 @@ class CampaignMemory:
                             db.execute("INSERT OR IGNORE INTO aliases VALUES(?,?)", (eid,alias))
                     labels = [canonical["name"], name, *permitted]
                     labels.extend(row["alias"] for row in db.execute("SELECT alias FROM aliases WHERE entity_id=?", (eid,)))
+                    if eid == signal.get("introduced_entity") and signal.get("introduced_role"):
+                        labels.append(signal["introduced_role"])
                     labels = list(dict.fromkeys(labels))
                     ambiguous_name = category == "npc" and db.execute("""
                         SELECT 1 FROM memory_evidence WHERE campaign=? AND entity_id=?
@@ -1366,6 +1565,14 @@ class CampaignMemory:
                 db.execute("UPDATE turns SET processed=1,event=?,private_hook=? WHERE id=?",
                            (event, plain(result.get("private_hook"), 600), turn_id))
                 db.execute("DELETE FROM memory_extraction_failures WHERE turn_id=?", (turn_id,))
+                db.execute("SAVEPOINT scene_reconciliation")
+                try:
+                    self.scenes.reconcile(db, campaign, turn_id, observations=result.get("scene_updates") or [])
+                except Exception as error:
+                    db.execute("ROLLBACK TO scene_reconciliation")
+                    print(f"Scene reconciliation deferred for turn {turn_id}: {error}", flush=True)
+                finally:
+                    db.execute("RELEASE scene_reconciliation")
         except Exception as error:
             print(f"Memory indexing failed for turn {turn_id}; transcript saved: {error}", flush=True)
             try:

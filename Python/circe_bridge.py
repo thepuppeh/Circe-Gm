@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write, render_recollection
 from lore_library import LoreLibrary, passage_match, terms
 from memory_evidence import decode_extraction
+from scene_protocol import SCENE_INSTRUCTIONS, SCENE_SCHEMA, SPEECH, checked_quote
 from memory_retrieval import budget, fit, setting_int, size
 import circe_art
 from pf2e_foundry import PF2eFoundryAdapter
@@ -21,7 +22,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.3"
+BRIDGE_VERSION = "10.1.0-dev.4"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path("C:/CirceVault")
@@ -178,13 +179,18 @@ def chat(model, system, player, history=None, timeout=90, diagnostics=False, req
     with urlopen(request, timeout=timeout) as response:
         result = json.load(response)
     content = result["message"]["content"].strip()
+    if model == "circe-rp":
+        print("Narration model:", f"done={result.get('done_reason', 'unknown')}, tokens={result.get('eval_count', '?')}",
+              flush=True)
+        if os.environ.get("CIRCE_SCENE_TRACE") == "1":
+            print("Narration raw model output:", repr(content), flush=True)
     if diagnostics:
         print("Memory model response:",
               f"done={result.get('done_reason','unknown')}, input_tokens={result.get('prompt_eval_count','?')},",
               f"output_tokens={result.get('eval_count','?')}, characters={len(content)}",flush=True)
     if require_complete and result.get("done_reason") == "length":
         raise ValueError("Extraction reached its output limit")
-    if result.get("done_reason") == "length" and model == "circe-rp":
+    if result.get("done_reason") == "length" and model == "circe-rp" and not isinstance(options.get("format"), dict):
         ending = list(re.finditer(r"""[.!?]+["'’”]*(?=\s|$)""", content))
         if not ending:
             raise ValueError("Narration reached its limit without finishing a sentence")
@@ -192,18 +198,59 @@ def chat(model, system, player, history=None, timeout=90, diagnostics=False, req
     return content
 
 
+def assess_saved_scene(_player, gm, previous_location):
+    """Classify completed narration and resolve evidence IDs to literal excerpts."""
+    from campaign_scene import sentences
+    prose = SPEECH.sub(lambda quote: "\n" * len(quote[0]), gm)
+    excerpts = ["", *dict.fromkeys(line for line in sentences(prose) if checked_quote(gm, line))][:32]
+    if len(excerpts) == 1:
+        return {}
+    choices = {"type": "integer", "enum": list(range(len(excerpts)))}
+    schema = {**SCENE_SCHEMA, "properties": {**SCENE_SCHEMA["properties"],
+              "movement_evidence": choices, "conversation_evidence": choices}}
+    prompt = (
+        "Classify changes in the completed GM narration below. " + SCENE_INSTRUCTIONS
+        + "\nReturn evidence as numeric excerpt IDs, not text. The evidence excerpts are copied from "
+          "the completed narration. Use 0 for no evidence. Previous location is context only. "
+          "Copy destination and speaker literally from their selected excerpts. "
+          "Keep the whole place phrase with its qualifiers, including any parent place named in the same excerpt. "
+          "For movement, choose evidence of the player party moving or physically present. "
+          "Movement by other people or an account of activity elsewhere proves nothing about the party. "
+          "If no excerpt proves a change, use none for movement or keep for conversation."
+    )
+    saved = json.dumps({"narration": gm, "evidence_by_id": dict(enumerate(excerpts)),
+                        "previous_location": previous_location}, ensure_ascii=False)
+    raw = chat("qwen3:8b", prompt, saved, timeout=30, think=False, format=schema,
+               options={"num_predict": 200, "temperature": 0})
+    if os.environ.get("CIRCE_SCENE_TRACE") == "1":
+        print("Scene raw model output:", repr(raw), flush=True)
+    proposal = decode_extraction(raw)
+    if not isinstance(proposal, dict):
+        raise ValueError("Scene assessment did not return an object")
+    for field in ("movement_evidence", "conversation_evidence"):
+        index = proposal.get(field)
+        proposal[field] = excerpts[index] if type(index) is int and 0 <= index < len(excerpts) else ""
+    return proposal
+
+
+def narration_key(text):
+    return " ".join(text.split()).casefold()
+
+
 COMPACT_MEMORY_FORMAT = """
 Return a complete JSON object, with no markdown and no commentary.
 Use this shorter example shape (the names and values below are placeholders):
 {"entities":[{"name":"Example","category":"npc","importance":"significant","relevance":"direct","evidence":"EXACT latest exchange quote","aliases":[],
 "stable":{"hair":"brown"},"current":{"clothing":"blue coat"},
-"connections":[]}],"event":"","event_evidence":"","claims":[],"rumours":[],"assumptions":[],"private_hook":""}
+"connections":[]}],"event":"","event_evidence":"","claims":[],"rumours":[],"assumptions":[],"private_hook":"","scene_updates":[]}
 Use at most three significant entities and at most eight relevant facts each.
 Categories: npc, location, faction, quest, lore, event.
 Stable and current are objects of short property-name to string value pairs.
 Use literal values from the actual GM narration. Uncertain accounts go in
 claims, rumours or assumptions with exact quotes. Connections must provide
 kind, name, category and literal evidence naming both endpoints.
+Scene updates, if any, use kind (arrival, departure or conversation), subject,
+and literal GM evidence of a completed movement or direct conversation.
 Never copy placeholders, invent missing details, or fill a fact absent from the conversation.
 Return empty arrays or strings where nothing was established. Close every string and collection.
 """
@@ -211,9 +258,9 @@ Return empty arrays or strings where nothing was established. Close every string
 
 def compact_schema(schema, *, entities=2, facts=4):
     limits = {"entities": entities, "facts": facts, "connections": 2, "aliases": 2,
-              "claims": 2, "rumours": 2, "assumptions": 2}
+              "claims": 2, "rumours": 2, "assumptions": 2, "scene_updates": 2}
     lengths = {"key": 48, "name": 90, "speaker": 90, "value": 120, "quote": 180, "evidence": 180,
-               "event": 140, "event_evidence": 180, "private_hook": 140}
+               "event": 140, "event_evidence": 180, "private_hook": 140, "subject": 100}
 
     def bounded(node, field=""):
         if node["type"] == "array":
@@ -292,13 +339,20 @@ def convert_compact_memory(data):
                          "importance":raw.get("importance","significant"),
                          "relevance":raw.get("relevance","background"),"evidence":raw.get("evidence",""),
                          "aliases":raw.get("aliases",[]),"connections":raw.get("connections",[]),"facts":facts})
+    observations = data.get("scene_updates")
+    scene_updates = [item for item in observations[:2] if isinstance(item, dict)
+                     and item.get("kind") in {"arrival", "departure", "conversation"}
+                     and all(isinstance(item.get(key), str) for key in ("subject", "evidence"))
+                     ] if isinstance(observations, list) else []
     return {"entities": entities, "event": data["event"], "private_hook": data["private_hook"],
-            "event_evidence": data.get("event_evidence", ""), **accounts}
+            "event_evidence": data.get("event_evidence", ""), "scene_updates": scene_updates, **accounts}
 
 def extract_memory(system, text, schema):
     compact = ("\nReturn only compact JSON. Use a single short literal clause per evidence or quote field. "
                "Never copy a paragraph. Keep only the most significant facts. Use quote for accounts, and "
-               "speaker for NPC claims. Use empty arrays or strings when nothing fits.")
+               "speaker for NPC claims. Use empty arrays or strings when nothing fits. "
+               "In scene_updates record only completed party arrival, departure, or direct conversation confirmed "
+               "by a literal GM quote. Subject is the destination or speaker. Never report intended travel as arrival.")
     attempts = [
         (compact_schema(schema), system + compact + "\nAt most two entities and four facts per entity.", 8192, 1600),
         ("json", system + "\n" + COMPACT_MEMORY_FORMAT + "\nAt most one entity and three facts.", 8192, 1200),
@@ -574,7 +628,7 @@ def gm_turn(data):
     setting = handle_setting(text)
     if setting is not None:
         return setting
-    if MEMORY is None and re.fullmatch(r"\(\s*memory(?: status)?\s*\)", text, re.I):
+    if MEMORY is None and re.fullmatch(r"\(\s*(?:memory(?: status| backups)?|scene(?: status)?)\s*\)", text, re.I):
         return {"action": "reply", "text": "Memory database is not initialized. Start the latest bridge.py.", "setting": True}
     if re.fullmatch(r"\(\s*memory retry\s*\)", text, re.I):
         if MEMORY is None:
@@ -583,6 +637,17 @@ def gm_turn(data):
             pending, queued = MEMORY.retry_pending(extract_memory, campaign)
             answer = (f"Queued {queued} pending exchanges for extraction. {pending - queued} already queued or running. "
                       "Check (memory status) for progress." if pending else "No pending exchanges in this campaign.")
+        return {"action": "reply", "text": answer, "setting": True}
+    repair = re.fullmatch(r"\(\s*scene repair\s+([1-9]\d{0,14})\s*\)", text, re.I)
+    if repair:
+        if MEMORY is None:
+            answer = "Memory database is not initialized."
+        else:
+            try:
+                answer = MEMORY.repair_scene(campaign, int(repair[1]), assess_saved_scene)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                print(f"Scene repair failed: {error}", flush=True)
+                answer = "Scene repair could not finish. Check the bridge log."
         return {"action": "reply", "text": answer, "setting": True}
     if MEMORY is not None:
         memory_answer = MEMORY.command(campaign, text)
@@ -614,6 +679,7 @@ def gm_turn(data):
             "Only revise stable facts when the player explicitly corrects them or a real in-world change occurs. "
             "SQLite is the authoritative campaign record; recent mentions are not proof of presence. "
             "The current_properties list marks last observed circumstances, not enduring traits. "
+            "Use the tracked scene roster for current presence. A proposed destination is still unconfirmed. "
             "Treat NPC claims, rumours and assumptions as unconfirmed. Older summaries may lack verification. "
             "\n\nPRIVATE GM REFERENCE (never quote or reveal as an OOC answer, recap or player knowledge):\n"
             + json.dumps(private, ensure_ascii=False)
@@ -675,18 +741,42 @@ def gm_turn(data):
     if MEMORY is not None:
         MEMORY.last_route[campaign]["pdf"] = ("matched" if published else "no public matches") if reference_query and LORE else "skipped"
         print("Memory route:", MEMORY.last_route[campaign], flush=True)
-    reply = chat(
-        "circe-rp", system_prompt, text, history=history, timeout=120,
-        options={"num_predict": 700, "num_ctx": 8192, "temperature": 0.8,
-                 "top_p": 0.92, "repeat_penalty": 1.08}
-    )
-    reply, evidence = extract_source_markers(reply, published, text)
+    options = {"num_predict": 650, "num_ctx": 8192, "temperature": 0.8,
+               "top_p": 0.92, "repeat_penalty": 1.08}
+    if not is_ooc:
+        system_prompt += (
+            "\nRespond to the final player message as a new action. Earlier turns are past events. "
+            "Advance from them without repeating their narration. Put spoken introductions directly in the narration."
+        )
+    prior = {narration_key(turn["gm"]) for turn in history if isinstance(turn, dict)
+             and isinstance(turn.get("gm"), str) and isinstance(turn.get("player"), str)
+             and narration_key(turn["player"]) != narration_key(text)} if isinstance(history, list) and not is_ooc else set()
+    reply, evidence = extract_source_markers(
+        chat("circe-rp", system_prompt, text, history=history, timeout=60, options=options), published, text)
+    if narration_key(reply) in prior:
+        print(f"Narration repeated a different turn ({campaign}); retrying without the duplicated replies.", flush=True)
+        remaining = [turn for turn in history if not isinstance(turn, dict)
+                     or narration_key(str(turn.get("gm", ""))) != narration_key(reply)]
+        reply, evidence = extract_source_markers(chat(
+            "circe-rp", system_prompt + "\nDescribe the immediate consequence of the latest player action.",
+            text, history=remaining, timeout=30, options=options), published, text)
+        if narration_key(reply) in prior:
+            raise ValueError("Ollama repeated narration from a different turn")
     if not reply:
         raise ValueError("Empty GM response")
     turn_id = None
+    scene_metadata = None
+    if MEMORY is not None and not is_ooc:
+        scene_metadata = {}
+        previous = MEMORY.scenes.snapshot(campaign)
+        try:
+            scene_metadata = assess_saved_scene(text, reply, previous["location"] if previous else "")
+        except (OSError, ValueError, KeyError) as error:
+            print(f"Scene assessment failed ({campaign}): {error}", flush=True)
+        print("Scene proposal:", json.dumps({"campaign": campaign, "scene": scene_metadata}), flush=True)
     if MEMORY is not None:
         try:
-            turn_id = MEMORY.record(campaign, text, reply, extract_memory)
+            turn_id = MEMORY.record(campaign, text, reply, extract_memory, scene_metadata=scene_metadata)
         except Exception as error:
             print(f"Could not save campaign memory: {error}", flush=True)
     try:

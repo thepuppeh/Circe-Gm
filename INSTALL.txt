@@ -78,6 +78,11 @@ Optional retrieval budgets, in serialized characters:
   CIRCE_PDF_CONTEXT_CHARS      Published and private reference passages (4200).
   CIRCE_PDF_EXCERPT_WORDS      Displayed and exported excerpt words (38, range 8-160).
 
+  CIRCE_SCENE_CONVERSATION_TURNS  Idle exchanges before a conversation
+                                  stops being active (6).
+  CIRCE_BACKUP_KEEP               Number of daily SQLite snapshots to keep.
+                                  The default 0 keeps all daily snapshots.
+
 Budgets are independent and count retrieved data without the fixed prompt
 instructions. They are character limits, so model token usage will vary.
 
@@ -97,7 +102,8 @@ machine that also hosts an active campaign.
 Verify a test installation
 
 - Open http://127.0.0.1:38765/health and check the reported bridge version
-  against the source in use. Development snapshots can share that version.
+  against the source in use. The v10.1.0-dev.4 checkpoint reports bridge
+  10.1.0-dev.4 and uses Foundry module 9.1.0.
 - In the test world, bind a disposable actor with /circe bind <actor name>.
   Try (character sheet), (my inventory), (memory status), and a narrated turn.
 - If configured, try (lore status) and (render status). Confirm potion use
@@ -113,6 +119,9 @@ Verify a test installation
 - Verify memory extraction with (memory status), (memory conflicts), and
   (history NAME). Try an explicit correction such as
   (correct Alden: hair is auburn) on a disposable character record.
+- Move between two scenes in a disposable campaign and use (scene status)
+  before and after the move. Restart the test bridge and check the same
+  scene and unresolved events.
 
 The v10.1.0-dev.3 migration adds SQLite tables for source evidence,
 conflicts, and extraction failures. Existing facts, events, and transcripts
@@ -124,11 +133,43 @@ If extraction fails, check (memory status) and the bridge log. Use
 restart the bridge to recover pending exchanges in all campaigns.
 Both methods retry the original saved messages.
 
+The v10.1.0-dev.4 upgrade adds SQLite scene tracking and event grouping.
+Verify (scene status), (memory status), and an established character on a
+campaign copy before switching versions. Use the pre-upgrade snapshot if
+rolling back requires the earlier database format.
+
 The bridge treats NPCs that already exist when the artwork schema is added
 as established. Their existing portraits stay reusable through names and
 aliases. Use a manual render for an established NPC whose portrait is missing.
 If an automatic job fails or times out, play can continue and (render NAME)
 can explicitly retry the portrait.
+
+SQLite snapshots and offline recovery
+
+The bridge writes a consistent SQLite snapshot before migration on the
+first start each day. (memory backups) reports available daily snapshots.
+CIRCE_BACKUP_KEEP prunes only date-named daily snapshots after the current
+snapshot passes verification. Manual backups and the original pre-v4 copy
+are kept. A value of 0 keeps all daily snapshots.
+
+1. Stop the bridge for the installation being recovered. Preserve its
+   database and any SQLite -wal, -shm, or -journal sidecars together for
+   later investigation. Keep the existing installation separate from the
+   recovery test folder.
+2. Verify a standalone campaign snapshot from the source checkout. Replace
+   the example paths with the actual snapshot path and an existing recovery
+   directory:
+
+     python .\Python\memory_backup.py verify 'path\campaign-YYYY-MM-DD.sqlite3'
+     python .\Python\memory_backup.py recover 'path\campaign-YYYY-MM-DD.sqlite3' 'recovery\Python\circe-campaign.sqlite3'
+
+   Recovery uses SQLite's backup API and checks the result before publishing.
+   The command requires a new destination and refuses existing databases or
+   sidecars with that destination name.
+3. Use the recovered database with matching bridge files and a disposable
+   vault. Verify (memory status), (scene status), and a known historical
+   recall before using the recovered installation. Keep the original data
+   and recovered copy separate through verification.
 
 Update and roll back
 

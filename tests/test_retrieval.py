@@ -375,6 +375,7 @@ class BridgeRetrievalTests(MemoryFixture):
         stack.enter_context(patch.object(circe_bridge, "PDF_CACHE", {}))
         stack.enter_context(patch.object(circe_bridge.circe_art, "command", return_value=None))
         stack.enter_context(patch.object(circe_bridge.circe_art, "auto_enabled", return_value=False))
+        stack.enter_context(patch.object(circe_bridge, "assess_saved_scene", return_value={}))
         self.chat = stack.enter_context(patch.object(circe_bridge, "chat", return_value="The scene continues. [[SOURCES:NONE]]"))
         self.record = stack.enter_context(patch.object(self.memory, "record"))
         self.lore.search.return_value = [{"book": "Example Rules", "category": "rules", "pdf_page": 9,

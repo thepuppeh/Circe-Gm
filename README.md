@@ -4,6 +4,10 @@ Circe is a local AI gamemaster prototype for Pathfinder 2e. Foundry VTT supplies
 
 Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure local paths, and check the bridge and Foundry connection. The project is still in development.
 
+## v10.1.0-dev.4
+
+This development checkpoint pairs bridge `10.1.0-dev.4` (reported by `/health`) with Foundry module `9.1.0` for Foundry VTT 13. It adds persistent SQLite scenes, evidence-backed scene updates, and recovery from recent saved transcripts. Back up the campaign database before upgrading and verify the migration using a copy. [Upgrade and recovery](INSTALL.txt) · [Changelog](CHANGELOG.md)
+
 ## Source layout
 
 | Path | Responsibility |
@@ -43,7 +47,7 @@ History search uses a campaign-scoped SQLite keyword index and can match establi
 
 PDF searches prioritize passage coverage, exact phrases, and nearby query terms. Set `CIRCE_PDF_EXCERPT_WORDS` to control the excerpts in manual PDF replies and reference logs. See [INSTALL.txt](INSTALL.txt) for retrieval settings.
 
-## Evidence and extraction in the proposed v10.1.0-dev.3 checkpoint
+## Evidence and extraction
 
 SQLite stores stable identity, ancestry, appearance, and background separately from changing circumstances such as location, occupation, relationships, health, and intentions. Changing facts update from supported newer observations and retain their earlier sources. A conflicting stable value is recorded with its turn and source. To replace it deliberately, name the character, property, and new value in an explicit command such as `(correct Alden: hair is auburn)`. Use `(memory conflicts)` to review competing values and ambiguous identities.
 
@@ -52,6 +56,29 @@ Observed facts and witnessed developments have separate evidence records. NPC cl
 The bridge saves both messages before extraction. It requests compact, schema-constrained JSON from local Ollama and can retry with JSON mode. If extraction still fails, the intact exchange stays pending. Use `(memory retry)` to queue pending exchanges in the current campaign without restarting. Repeating the command while an exchange is queued or running does not start another extraction. `(memory status)` shows pending work. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
 
 The bridge log includes Ollama's embedding HTTP error body. If Ollama rejects an input for exceeding its context length, the bridge retries once with shorter text. Keyword fallback requires relevant topic coverage in the event summary or established profile facts.
+
+## Persistent scenes and campaign state
+
+SQLite tracks the current location, confirmed NPC presence, ongoing conversations, and unresolved events for each campaign. An observed arrival starts a new scene. An attempted move can narrow retrieval for the next turn while the recorded location stays at the last confirmed arrival. Recent dialogue and private hooks follow scene boundaries. Confirmed departures remove NPCs from the active roster, and conversations become inactive after idle exchanges. Explicit historical recall can still retrieve characters and events from earlier scenes.
+
+Scene labels keep room, floor, building, street, district, and settlement qualifiers when the narration establishes them. The order in which the party enters a place does not become a location label.
+
+Each tracked exchange stores travel intent separately from the confirmed outcome. The bridge sends the completed narration to a separate local scene assessment before memory indexing starts. The assessor selects numbered excerpts from the narration. The bridge resolves those IDs to literal evidence, validates them, and saves accepted changes with the transcript. A confirmed departure without an arrival leaves the campaign in transit.
+
+Use `(scene repair TURN)` to review one of the last four exchanges in the current scene when a legacy transcript missed a transition. Repair uses the same local assessment on the original narration and preserves the original transcript and indexing status. If the scene model times out, play continues using scene changes that the bridge can corroborate locally.
+
+The bridge console logs the model completion status, parsed scene fields, validation decisions and committed SQLite projection. Set `CIRCE_SCENE_TRACE=1` before starting the bridge to include the raw Ollama narration response. That trace includes campaign dialogue and should be treated as private.
+
+Clearly attributed introductions and direct, narrated contact with a named NPC can update the roster and conversation immediately, even on a first encounter. Use the personal name, spoken title and name, or an explicitly stated alias in `(character NAME)`. Ambiguous speakers and people mentioned in passing do not establish an identity. Use `(scene repair TURN)` to recover a missed introduction in the most recent saved exchange.
+
+`(scene status)` lists the active roster, conversation partners, and unresolved campaign events. Routine narration gets only unresolved events belonging to the current scene. Scene rules recognise explicit arrival, interaction, departure, and outcome wording. They leave ambiguous changes unconfirmed. Older campaigns start tracking on their next narrated exchange, with a bounded look back at their latest exchanges.
+
+Repeated summaries share a retrieval group. Each original transcript, source turn, and evidence record stays in SQLite. Confirmed events and uncertain accounts remain distinct. `(memory status)` shows group and exchange counts, `(memory route)` reports the selected scene, and `(memory backups)` shows daily snapshots and retention.
+
+## Known limitations
+
+- **NPC recognition.** Indirect introductions, unclear speakers, and multiple plausible identities can leave a character unnamed, absent from the roster, or represented by separate records. A shared name alone is insufficient to merge records. Check `(scene status)` and `(character NAME)`. Use `(scene repair TURN)` for a missed introduction in the most recent saved exchange, or `(merge npc OLD into CANONICAL)` once you have confirmed both records describe the same person.
+- **Narrative hallucination.** The narration model can invent details, contradict established facts, or repeat a reply even after a retry. Scene validation checks whether the selected excerpt supports the state change in the completed narration. It cannot establish that the narration is accurate about campaign history, official Pathfinder lore, or PF2e rules. Use the Foundry sheet for actor state and explicit memory corrections for campaign facts.
 
 ## Automatic artwork
 
@@ -70,11 +97,17 @@ node --check Foundry/circe-pf2e-gm/circe-gm.mjs
 node --test tests/test_foundry_art.mjs
 ```
 
+Run the optional 10,000-exchange stress test without installed models:
+
+```powershell
+python -B tests/stress_memory.py --work-dir outputs --report outputs/CirceSource-scene-stress-10000.json
+```
+
 The Python tests use synthetic data and temporary databases. See [CONTRIBUTING.md](CONTRIBUTING.md) for compatibility checks, versioning, development snapshots, releases, and rollback. See [CHANGELOG.md](CHANGELOG.md) for the changes associated with each tag.
 
 ## Roadmap
 
-- Persistent structured scene state, semantic retrieval, and full-scale memory load testing and consolidation
+- Improve scene and memory accuracy across longer campaigns
 - Illustration quality and character identity consistency
 - Deterministic PF2e action validation with Foundry
 - World clock and simulation for NPCs, settlements, factions, economies, and events

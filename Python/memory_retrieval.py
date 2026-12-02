@@ -223,6 +223,54 @@ class EventSearch:
                     DELETE FROM event_embeddings WHERE turn_id=old.id;
                 END;
             """)
+        # A separate derived index keeps older bridge/database readers compatible.
+        signature = "lower(trim(replace(replace(replace({}.event,char(10),' '),char(13),' '),'  ',' '),' .'))"
+        with connect() as db:
+            db.executescript(f"""
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS memory_event_groups(
+                    id INTEGER PRIMARY KEY, campaign TEXT NOT NULL, signature TEXT NOT NULL,
+                    UNIQUE(campaign,signature));
+                CREATE TABLE IF NOT EXISTS memory_event_members(
+                    turn_id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS memory_event_members_group ON memory_event_members(group_id,turn_id);
+                INSERT OR IGNORE INTO memory_event_groups(campaign,signature)
+                    SELECT t.campaign,{signature.format("t")}
+                    FROM (SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM event_index_state WHERE version=2))
+                    CROSS JOIN turns t WHERE t.processed=1 AND t.event!='';
+                INSERT OR IGNORE INTO memory_event_members
+                    SELECT t.id,g.id
+                    FROM (SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM event_index_state WHERE version=2))
+                    CROSS JOIN turns t JOIN memory_event_groups g
+                    ON g.campaign=t.campaign AND g.signature={signature.format("t")}
+                    WHERE t.processed=1 AND t.event!='';
+                INSERT OR IGNORE INTO event_index_state VALUES(2);
+                CREATE TRIGGER IF NOT EXISTS memory_group_insert AFTER INSERT ON turns
+                WHEN new.processed=1 AND new.event!='' BEGIN
+                    INSERT OR IGNORE INTO memory_event_groups(campaign,signature)
+                    VALUES(new.campaign,{signature.format("new")});
+                    INSERT INTO memory_event_members
+                    SELECT new.id,id FROM memory_event_groups
+                    WHERE campaign=new.campaign AND signature={signature.format("new")};
+                END;
+                CREATE TRIGGER IF NOT EXISTS memory_group_update AFTER UPDATE OF event,processed,campaign ON turns
+                WHEN old.event IS NOT new.event OR old.processed IS NOT new.processed
+                     OR old.campaign IS NOT new.campaign BEGIN
+                    DELETE FROM memory_event_members WHERE turn_id=old.id;
+                    INSERT OR IGNORE INTO memory_event_groups(campaign,signature)
+                    SELECT new.campaign,{signature.format("new")} WHERE new.processed=1 AND new.event!='';
+                    INSERT INTO memory_event_members
+                    SELECT new.id,id FROM memory_event_groups WHERE campaign=new.campaign
+                    AND signature={signature.format("new")} AND new.processed=1 AND new.event!='';
+                    DELETE FROM memory_event_groups WHERE campaign=old.campaign AND signature={signature.format("old")}
+                    AND NOT EXISTS(SELECT 1 FROM memory_event_members m WHERE m.group_id=memory_event_groups.id);
+                END;
+                CREATE TRIGGER IF NOT EXISTS memory_group_delete AFTER DELETE ON turns BEGIN
+                    DELETE FROM memory_event_members WHERE turn_id=old.id;
+                    DELETE FROM memory_event_groups WHERE campaign=old.campaign AND signature={signature.format("old")}
+                    AND NOT EXISTS(SELECT 1 FROM memory_event_members m WHERE m.group_id=memory_event_groups.id);
+                END;
+            """)
 
     def candidates(self, campaign, query, labels):
         terms = history_topics(query)
@@ -234,20 +282,35 @@ class EventSearch:
         expression = " OR ".join(dict.fromkeys(phrases))
         with self.connect() as db:
             lexical = db.execute("""
-                SELECT t.id,t.event,t.player,t.gm
-                FROM memory_events_fts f JOIN turns t ON t.id=f.rowid
-                WHERE memory_events_fts MATCH ? AND t.campaign=?
-                ORDER BY bm25(memory_events_fts,5,1),t.id DESC LIMIT 48
+                WITH matches AS MATERIALIZED (
+                    SELECT t.id,m.group_id,bm25(memory_events_fts,5,1) AS rank
+                    FROM memory_events_fts f JOIN turns t ON t.id=f.rowid
+                    JOIN memory_event_members m ON m.turn_id=t.id
+                    WHERE memory_events_fts MATCH ? AND t.campaign=?
+                ), ranked AS (
+                    SELECT id,rank,row_number() OVER(PARTITION BY group_id ORDER BY rank,id DESC) AS position
+                    FROM matches
+                )
+                SELECT t.id,t.event,t.player,t.gm FROM ranked r JOIN turns t ON t.id=r.id
+                WHERE r.position=1 ORDER BY r.rank,t.id DESC LIMIT 48
             """, (expression, campaign)).fetchall() if expression else []
             recent = db.execute("""
-                SELECT id,event FROM turns WHERE campaign=? AND processed=1 AND event!=''
-                ORDER BY id DESC LIMIT ?
+                SELECT t.id,t.event FROM (
+                    SELECT max(m.turn_id) AS id FROM memory_event_groups g
+                    JOIN memory_event_members m ON m.group_id=g.id WHERE g.campaign=?
+                    GROUP BY g.id ORDER BY id DESC LIMIT ?
+                ) r JOIN turns t ON t.id=r.id ORDER BY t.id DESC
             """, (campaign, 64 if expression and self.embedder else 6)).fetchall() if self.embedder or not expression else []
             cached = db.execute("""
-                SELECT t.id,t.event,e.vector FROM turns t JOIN event_embeddings e ON e.turn_id=t.id
-                WHERE t.campaign=? AND t.processed=1 AND t.event!='' AND e.model=?
+                SELECT t.id,t.event,e.vector FROM (
+                    SELECT max(e.turn_id) AS id FROM event_embeddings e
+                    JOIN memory_event_members m ON m.turn_id=e.turn_id
+                    JOIN memory_event_groups g ON g.id=m.group_id
+                    WHERE g.campaign=? AND e.model=? GROUP BY g.id ORDER BY id DESC LIMIT 512
+                ) c JOIN turns t ON t.id=c.id
+                JOIN event_embeddings e ON e.turn_id=t.id AND e.model=?
                 ORDER BY t.id DESC LIMIT 512
-            """, (campaign, self.embedder.model)).fetchall() if expression and self.embedder else []
+            """, (campaign, self.embedder.model, self.embedder.model)).fetchall() if expression and self.embedder else []
         return lexical, recent, cached
 
     def semantic_scores(self, campaign, query, candidates, cached):
