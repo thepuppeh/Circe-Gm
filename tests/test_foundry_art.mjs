@@ -6,13 +6,15 @@ import vm from "node:vm";
 const source = readFileSync(new URL("../Foundry/circe-pf2e-gm/circe-gm.mjs", import.meta.url), "utf8");
 const actor = {getFlag: () => [], setFlag: async () => {}};
 
-function fixture(enabled=true) {
+function fixture(enabled=true, saved=new Map()) {
     const messages = [];
     const notifications = [];
     const settings = new Map();
     const context = vm.createContext({
         game: {world: {id:"test"}, user: {id:"gm"}, users: {activeGM:{id:"gm"}},
-            settings: {get: () => enabled, register: (_module, key, value) => settings.set(key, value)}},
+            settings: {get: (_module, key) => key === "automaticArtwork" ? enabled :
+                saved.get(key) ?? settings.get(key)?.default,
+                register: (_module, key, value) => settings.set(key, value)}},
         Hooks: {once: (name, callback) => {if (name === "init") callback();}},
         ui: {notifications: {info: text => notifications.push(text), warn: text => notifications.push(text)}},
         AbortSignal, console, setTimeout: queueMicrotask,
@@ -66,5 +68,28 @@ test("disabling the world setting skips polling and preserves manual artwork", a
     await context.sendToPython("gm", "(render Alden)");
     assert.equal(posts, 2);
     assert.equal(notifications.length, 0);
+    assert.match(messages[1], /npc-1\.png/);
+});
+
+test("world artwork preferences survive a fresh client and manual rendering polls with auto artwork disabled", async () => {
+    const saved = new Map([["artwork_detail","high"],["artwork_consistency",false],["artwork_negative","fog"]]);
+    const first = fixture(false, saved);
+    for (const key of ["coverage","pose","realism","detail","consistency","positive","negative"]) {
+        assert.equal(first.settings.get("artwork_" + key).scope, "world");
+    }
+    const {context, messages} = fixture(false, saved);
+    context.fetch = async (_url, request) => {
+        const payload = JSON.parse(request.body);
+        if (payload.action === "gm") {
+            assert.deepEqual(payload.artwork, {coverage:"modest",pose:"neutral",realism:"painted",detail:"high",
+                consistency:false,positive:"",negative:"fog"});
+            assert.equal(payload.artworkAsync, true);
+            return response({action:"reply", text:"Artwork queued.", setting:true, manual_art:true, art_job:job});
+        }
+        assert.equal(payload.action, "auto-art");
+        return response({art_state:"ready", text:"Stone", image:"art/test/npc-1.png"});
+    };
+    await context.sendToPython("gm", "(render Stone)");
+    await new Promise(resolve => setImmediate(resolve));
     assert.match(messages[1], /npc-1\.png/);
 });

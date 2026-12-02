@@ -420,6 +420,16 @@ class CampaignMemory:
                 CREATE TABLE IF NOT EXISTS portrait_assets(
                     campaign TEXT NOT NULL, subject TEXT NOT NULL, route TEXT, attempted INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(campaign, subject));
+                CREATE TABLE IF NOT EXISTS portrait_profiles(
+                    campaign TEXT NOT NULL, subject TEXT NOT NULL,
+                    facts TEXT NOT NULL DEFAULT '{}', appearance TEXT NOT NULL DEFAULT '{}',
+                    settings TEXT NOT NULL DEFAULT '{}', locked INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(campaign,subject));
+                CREATE TABLE IF NOT EXISTS portrait_versions(
+                    campaign TEXT NOT NULL, subject TEXT NOT NULL, route TEXT NOT NULL,
+                    seed INTEGER, prompt TEXT NOT NULL DEFAULT '', negative TEXT NOT NULL DEFAULT '',
+                    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(campaign,subject,route));
                 CREATE TABLE IF NOT EXISTS entity_id_sequence(id INTEGER PRIMARY KEY CHECK(id=1), last_id INTEGER NOT NULL);
                 INSERT OR IGNORE INTO entity_id_sequence SELECT 1,COALESCE(max(id),0) FROM entities;
                 CREATE TABLE IF NOT EXISTS facts(
@@ -585,6 +595,14 @@ class CampaignMemory:
         merge_actor(db, source, target)
         db.execute("UPDATE entity_id_sequence SET last_id=max(last_id,?) WHERE id=1", (source,))
         if category == "npc":
+            db.execute("""
+                INSERT OR IGNORE INTO portrait_profiles(campaign,subject,facts,appearance,settings,locked)
+                SELECT campaign,?,facts,appearance,settings,locked FROM portrait_profiles WHERE campaign=? AND subject=?
+            """, (f"npc-{target}", campaign, f"npc-{source}"))
+            db.execute("""
+                INSERT OR IGNORE INTO portrait_versions(campaign,subject,route,seed,prompt,negative,created)
+                SELECT campaign,?,route,seed,prompt,negative,created FROM portrait_versions WHERE campaign=? AND subject=?
+            """, (f"npc-{target}", campaign, f"npc-{source}"))
             db.execute("""
                 INSERT INTO portrait_assets(campaign,subject,route,attempted)
                 SELECT campaign,?,route,attempted FROM portrait_assets WHERE campaign=? AND subject=?

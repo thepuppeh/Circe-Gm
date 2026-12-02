@@ -22,7 +22,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.4"
+BRIDGE_VERSION = "10.1.0-dev.5"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path("C:/CirceVault")
@@ -595,10 +595,16 @@ def manual_retrieval(campaign, text, data):
 def gm_turn(data):
     text = data["text"].strip()
     campaign = str(data.get("campaign") or "default")[:120]
-    render_answer = circe_art.command(MEMORY, campaign, text)
+    artwork_defaults = data.get("artwork")
+    if data.get("artworkAsync") is True and re.fullmatch(r"\(\s*render\s+(?!\s*status\s*\)).+?\s*\)", text, re.I):
+        job = ARTWORK.submit_manual(MEMORY, campaign, text, artwork_defaults)
+        if not job:
+            return {"action": "reply", "text": "Artwork queue is full. Retry the render command shortly.", "setting": True}
+        return {"action": "reply", "text": "Artwork queued.", "setting": True, "art_job": job, "manual_art": True}
+    render_answer = circe_art.command(MEMORY, campaign, text, defaults=artwork_defaults)
     if render_answer is not None:
         if re.fullmatch(r"\(\s*render\s+status\s*\)",text,re.I):
-            render_answer["text"] += "\nFoundry module: " + str(data.get("clientVersion") or "not reporting version; install the v9.1 Foundry files.")
+            render_answer["text"] += "\nFoundry module: " + str(data.get("clientVersion") or "not reporting version.")
         return render_answer
     manual = manual_retrieval(campaign, text, data)
     if manual is not None:
@@ -785,7 +791,7 @@ def gm_turn(data):
         print(f"Could not save PDF evidence: {error}", flush=True)
     result = {"action": "reply", "text": reply}
     if turn_id and not is_ooc and data.get("autoArtwork") is not False and circe_art.auto_enabled():
-        job_id = ARTWORK.submit(MEMORY, campaign, turn_id, text, reply, history, chat)
+        job_id = ARTWORK.submit(MEMORY, campaign, turn_id, text, reply, history, chat, artwork_defaults)
         if job_id:
             result["art_job"] = job_id
     return result

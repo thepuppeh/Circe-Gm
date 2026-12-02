@@ -15,6 +15,7 @@ from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from campaign_memory import CATEGORIES, safe_name, md, plain, metadata, generated, atomic_write, label_pattern
+import artwork_profiles as profiles
 
 SERVER = "http://127.0.0.1:8188"
 CHECKPOINT = os.environ.get("CIRCE_COMFY_CHECKPOINT", "v6.safetensors")
@@ -100,7 +101,7 @@ def known_scene(memory,campaign,entity):
     return ", ".join(v for v in (place,details) if v)
 
 def entity_prompt(entity,scene="",extra=""):
-    visual=fact_text(entity["facts"],VISUAL,2000)
+    visual=fact_text(entity["facts"],VISUAL | profiles.VISUAL_KEYS,2000)
     if not visual and not extra:
         raise ValueError("No saved visual description yet. Ask Circe to describe this character or location first, then wait for memory to be indexed.")
     if entity["category"] == "location":
@@ -111,12 +112,18 @@ def entity_prompt(entity,scene="",extra=""):
 def workflow(prompt, seed, prefix):
     def node(typ, **inputs):
         return {"class_type":typ,"inputs":inputs}
-    portrait=PORTRAIT_STYLE in prompt
+    portrait=getattr(prompt, "kind", None) in {"individual", "scene"} or PORTRAIT_STYLE in prompt
+    negative = getattr(prompt, "negative", "")
+    legacy_negative = PORTRAIT_NEGATIVE if portrait else ""
+    if getattr(prompt, "nude", False):
+        legacy_negative = legacy_negative.removesuffix(", nudity")
+    if isinstance(prompt, profiles.RenderPrompt):
+        legacy_negative = legacy_negative.replace(", photorealistic photograph", "")
     source="8" if portrait else "1"
     graph={
         "1": node("CheckpointLoaderSimple",ckpt_name=CHECKPOINT),
         "2": node("CLIPTextEncode",clip=[source,1],text=prompt),
-        "3": node("CLIPTextEncode",clip=[source,1],text="score_4, score_5, score_6, low quality, blurry, bad anatomy, text, watermark" + (PORTRAIT_NEGATIVE if portrait else "")),
+        "3": node("CLIPTextEncode",clip=[source,1],text="score_4, score_5, score_6, low quality, blurry, bad anatomy, text, watermark" + legacy_negative + (", " + negative if negative else "")),
         "4": node("EmptyLatentImage",width=832 if portrait else 1024,height=1216 if portrait else 1024,batch_size=1),
         "5": node("KSampler",model=[source,0],positive=["2",0],negative=["3",0],latent_image=["4",0],seed=seed,steps=30,cfg=6,sampler_name="euler_ancestral",scheduler="normal",denoise=1.0),
         "6": node("VAEDecode",samples=["5",0],vae=["1",2]),
@@ -127,7 +134,7 @@ def workflow(prompt, seed, prefix):
     return graph
 
 def render_image(prompt, seed, prefix):
-    if PORTRAIT_STYLE in prompt and LORA not in lora_list():
+    if (getattr(prompt, "kind", None) in {"individual", "scene"} or PORTRAIT_STYLE in prompt) and LORA not in lora_list():
         raise ValueError("Missing portrait LoRA: " + LORA + ". Place it in ComfyUI/models/loras and refresh ComfyUI.")
     result = api("/prompt", {"prompt":workflow(prompt,seed,prefix),"client_id":str(uuid.uuid4())})
     if not isinstance(result.get("prompt_id"),str):
@@ -349,7 +356,7 @@ def refresh_character_note(memory,campaign):
         except (OSError,ValueError,sqlite3.Error) as error:
             print("Portrait note refresh deferred:",error,flush=True)
 
-def cached_art(memory,campaign,kind,name,prompt,entity=None,force=False,*,on_rendering=None):
+def cached_art(memory,campaign,kind,name,prompt,entity=None,force=False,*,on_rendering=None, defaults=None, edit=""):
     key = portrait_key(campaign, kind, name, entity)
     active_key = (str(memory.db), *(key or (campaign, kind, name)))
     with RENDER_LOCK:
@@ -357,16 +364,98 @@ def cached_art(memory,campaign,kind,name,prompt,entity=None,force=False,*,on_ren
             raise ValueError(f"An illustration of {name} is already rendering.")
         ACTIVE_RENDERS.add(active_key)
     try:
-        return save_artwork(memory, campaign, kind, name, prompt, entity, force, on_rendering, key)
+        return save_artwork(memory, campaign, kind, name, prompt, entity, force, on_rendering, key, defaults, edit)
     finally:
         with RENDER_LOCK:
             ACTIVE_RENDERS.remove(active_key)
 
 
-def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_rendering, key):
+def recover_visual_identity(memory, db, campaign, entity, identity, existing):
+    labels = [entity["name"], *entity.get("aliases", [])][:12]
+    search = " OR ".join("instr(lower(gm),lower(?))>0" for _ in labels)
+    recovered = {}
+    for row in db.execute(f"""
+        SELECT gm FROM turns WHERE campaign=? AND ({search}) ORDER BY id DESC LIMIT 30
+    """, (campaign, *labels)):
+        for field, value in profiles.transcript_details(row["gm"], labels).items():
+            recovered.setdefault(field, value)
+    routes = {
+        row["route"]: row["prompt"] for row in db.execute("""
+            SELECT route,prompt FROM portrait_versions WHERE campaign=? AND subject=? ORDER BY rowid LIMIT 20
+        """, identity)
+    }
+    if existing:
+        routes.setdefault(existing[0], "")
+    for label in dict.fromkeys((identity[1], *labels)):
+        route, image, _ = art_paths(memory, campaign, "individual", label)
+        for candidate in sorted(image.parent.glob(image.stem + "*.png"))[:20]:
+            if re.fullmatch(re.escape(image.stem) + r"(?:-[a-f0-9]{12})?\.png", candidate.name):
+                routes.setdefault(route.rsplit("/", 1)[0] + "/" + candidate.name, "")
+    for route, prompt in routes.items():
+        if not prompt and ART_ROUTE.fullmatch(route):
+            image = image_path(memory, route)
+            note = within(memory.player, image.parent.parent / (image.stem + ".md"))
+            try:
+                body = note.read_text(encoding="utf-8") if note.stat().st_size <= 16000 else ""
+            except (OSError, UnicodeError):
+                body = ""
+            if generated(body) and "Type: individual" in body:
+                prompt = body.partition("**Prompt:** ")[2].strip()
+        description = prompt.removeprefix(PORTRAIT_QUALITY)
+        if description.startswith((PORTRAIT_STYLE, OLD_PORTRAIT_STYLE)):
+            style = PORTRAIT_STYLE if description.startswith(PORTRAIT_STYLE) else OLD_PORTRAIT_STYLE
+            description = description.removeprefix(style).lstrip(", ")
+        elif "fantasy character portrait, waist-up composition, " in description:
+            description = description.partition("fantasy character portrait, waist-up composition, ")[2]
+        else:
+            continue
+        for field, value in profiles.visible_details(description.split(", setting: ", 1)[0]).items():
+            recovered.setdefault(field, value)
+    # Do not let a recovered ancestry compete with a stored race/species field.
+    if any(entity["facts"].get(field) for field in ("ancestry", "race", "species")):
+        recovered.pop("ancestry", None)
+    return recovered
+
+
+def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_rendering, key, defaults, edit):
     existing = artwork_for(memory, campaign, kind, name, entity, adopt=True)
     if existing and not force:
         return existing[0], True
+    facts = entity["facts"] if entity else {}
+    with memory.connect() as db:
+        npc = kind in {"individual", "scene"}
+        npc_key = portrait_key(campaign, "individual", name, entity) if npc else key
+        identity = canonical_key(db, npc_key) if npc_key else (campaign, kind + ":" + name)
+        recovered = recover_visual_identity(memory, db, campaign, entity, identity, existing) if npc and npc_key else {}
+        visual, preferences, adult = profiles.visual_profile(db, identity, facts, defaults, recovered)
+        locked = profiles.get_profile(db, identity)[3]
+        if key and existing:
+            db.execute("INSERT OR IGNORE INTO portrait_versions(campaign,subject,route) VALUES(?,?,?)",
+                       (*identity, existing[0]))
+        used_seeds = {row["seed"] for row in db.execute(
+            "SELECT seed FROM portrait_versions WHERE campaign=? AND subject=? AND seed IS NOT NULL", identity
+        )} if key else set()
+    if kind in {"individual", "scene"}:
+        scene = prompt.rpartition(", setting: ")[2] if ", setting: " in prompt else ""
+        # A first-encounter classifier can supply visible detail. Regeneration
+        # must use the identity's stored profile or its named evidence.
+        if not force and not profiles.has_identity(visual) and on_rendering and prompt.startswith(PORTRAIT_QUALITY + PORTRAIT_STYLE):
+            description = prompt.removeprefix(PORTRAIT_QUALITY + PORTRAIT_STYLE).split(", setting: ", 1)[0]
+            visual = {**profiles.visible_details(description), **visual}
+        if not profiles.has_identity(visual):
+            raise ValueError(f"No supported appearance for {name}. Add an appearance override with (portrait profile {name} | …) or index a clear description before rendering")
+        safe_visual = {k: v for k, v in visual.items() if not profiles.RESTRICTED.search(str(v))}
+        if adult and preferences["coverage"] == "artistic adult nudity" and preferences["pose"] != "suggestive":
+            safe_visual = {k: v for k, v in safe_visual.items() if k not in {"clothing", "outfit", "armor"}}
+        visual_text = fact_text(safe_visual, profiles.VISUAL_KEYS, 2000)
+        base = f"score_9, score_8_up, score_7_up, fantasy character portrait, waist-up composition, {name}, {visual_text}"
+        if scene and not profiles.RESTRICTED.search(scene):
+            base += ", setting: " + scene
+    else:
+        base = prompt if not profiles.RESTRICTED.search(prompt) else (
+            "fantasy RPG creature illustration" if kind == "species" else "fantasy RPG environment illustration"
+        )
+    prompt = profiles.styled_prompt(kind, base, preferences, adult, edit=edit)
     file_key = key[1] if key and kind == "individual" else name
     base_route,base_image,base_note=art_paths(memory,campaign,kind,file_key)
     pointer=None
@@ -380,6 +469,8 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
     else:
         route,image,note=base_route,base_image,base_note
     seed=secrets.randbelow(2**53)
+    while seed in used_seeds:
+        seed=secrets.randbelow(2**53)
     print(f"Rendering {name} using {CHECKPOINT}...",flush=True)
     if on_rendering:
         on_rendering(name)
@@ -395,15 +486,31 @@ def save_artwork(memory, campaign, kind, name, prompt, entity, force, on_renderi
         entity_rel=f"{category}/{safe_name(campaign)}/{safe_name(entity['name'])}"
         content+=f"[[{memory.link_prefix+entity_rel}|{safe_name(entity['name'])}]]\n\n"
     content+=f"![[{memory.link_prefix+rel}]]\n\n"
-    if PORTRAIT_STYLE in prompt:
+    if kind in {"individual", "scene"}:
         content+=f"LoRA: {md(LORA)} (0.60 / 0.65)\n\n"
     content+=f"Type: {kind}\n\nGenerated: {datetime.now().astimezone().isoformat(timespec='seconds')}\n\nCheckpoint: {md(CHECKPOINT)}\n\nSeed: {seed}\n\n**Prompt:** {md(prompt)}\n"
     atomic_write(note,content)
-    if pointer:
+    if pointer and (not key or not locked):
         pointer_temp=pointer.with_suffix(".tmp")
         pointer_temp.write_text(json.dumps({"filename":image.name}),encoding="utf-8")
         pointer_temp.replace(pointer)
-    selected_route = store_artwork(memory, key, route) if key else route
+    selected_route = route
+    if key:
+        with memory.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            identity = canonical_key(db, key)
+            db.execute("""
+                INSERT OR IGNORE INTO portrait_versions(campaign,subject,route,seed,prompt,negative) VALUES(?,?,?,?,?,?)
+            """, (*identity, route, seed, str(prompt), prompt.negative))
+            if not profiles.get_profile(db, identity)[3]:
+                preferred = db.execute("SELECT route FROM portrait_assets WHERE campaign=? AND subject=?", identity).fetchone()
+                if identity != key and preferred and preferred["route"] and valid_art(image_path(memory, preferred["route"])):
+                    selected_route = preferred["route"]
+                else:
+                    db.execute("""
+                        INSERT INTO portrait_assets(campaign,subject,route) VALUES(?,?,?)
+                        ON CONFLICT(campaign,subject) DO UPDATE SET route=excluded.route
+                    """, (*identity, route))
     print("Illustration saved:",note,flush=True)
     if kind in ("individual","location"):
         refresh_character_note(memory,campaign)
@@ -501,7 +608,7 @@ def choose_automatic_art(memory, campaign, turn_id, player, reply, history, clas
     return kind, name, entity, prompt
 
 
-def auto_art(memory,campaign,turn_id,player,reply,history,classifier,*,on_rendering=None,slot=None):
+def auto_art(memory,campaign,turn_id,player,reply,history,classifier,*,on_rendering=None,slot=None,defaults=None):
     choice = choose_automatic_art(memory, campaign, turn_id, player, reply, history, classifier)
     if not choice:
         return NO_ART
@@ -513,7 +620,7 @@ def auto_art(memory,campaign,turn_id,player,reply,history,classifier,*,on_render
         if (not auto_enabled() or artwork_for(memory, campaign, kind, name, entity, adopt=True)
                 or not claim_automatic_art(memory, key)):
             return NO_ART
-        route,reused=cached_art(memory,campaign,kind,name,prompt,entity,on_rendering=on_rendering)
+        route,reused=cached_art(memory,campaign,kind,name,prompt,entity,on_rendering=on_rendering,defaults=defaults)
         if reused or not auto_enabled():
             return NO_ART
         return {"action":"reply","text":name,"image":route,"setting":True}
@@ -529,7 +636,23 @@ class AutomaticArtwork:
         self.slot = threading.Semaphore(1)
         self.jobs = {}
 
-    def submit(self, memory, campaign, turn_id, player, reply, history, classifier):
+    def submit(self, memory, campaign, turn_id, player, reply, history, classifier, defaults=None):
+        return self.enqueue(campaign, lambda rendering: auto_art(
+            memory, campaign, turn_id, player, reply, history, classifier,
+            on_rendering=rendering, slot=self.slot, defaults=defaults))
+
+    def submit_manual(self, memory, campaign, text, defaults):
+        def render(rendering):
+            if not self.slot.acquire(timeout=25):
+                raise TimeoutError("Artwork queue is busy. Retry the render command.")
+            try:
+                result = command(memory, campaign, text, defaults=defaults, on_rendering=rendering)
+                return result if result.get("image") else {"art_error": result["text"]}
+            finally:
+                self.slot.release()
+        return self.enqueue(campaign, render)
+
+    def enqueue(self, campaign, task):
         now = time.monotonic()
         with self.lock:
             self.jobs = {key: job for key, job in self.jobs.items() if now - job["created"] < 480}
@@ -541,18 +664,18 @@ class AutomaticArtwork:
             job_id = uuid.uuid4().hex
             self.jobs[job_id] = {"campaign": campaign, "created": now, "state": "pending"}
         worker = threading.Thread(target=self.run, name="circe-auto-art", daemon=True,
-                                  args=(job_id, memory, campaign, turn_id, player, reply, history, classifier))
+                                  args=(job_id, task))
         worker.start()
         return job_id
 
-    def run(self, job_id, memory, campaign, turn_id, player, reply, history, classifier):
+    def run(self, job_id, task):
         def rendering(name):
             with self.lock:
                 if job_id in self.jobs:
                     self.jobs[job_id].update(state="rendering", name=name)
         try:
-            result = auto_art(memory,campaign,turn_id,player,reply,history,classifier,on_rendering=rendering,slot=self.slot)
-            state = "ready" if result.get("image") else "skipped"
+            result = task(rendering)
+            state = "ready" if result.get("image") else "failed" if result.get("art_error") else "skipped"
         except Exception as error:
             print("Automatic illustration skipped:", error, flush=True)
             state = "failed"
@@ -574,19 +697,98 @@ class AutomaticArtwork:
             self.jobs.pop(job_id)
             return {"art_state": state, "portrait_name": job.get("name"), **job["result"]}
 
-def command(memory,campaign,text):
+def portrait_management(memory, campaign, operation, details):
+    if not memory:
+        raise ValueError("Campaign memory is unavailable.")
+    name, separator, extra = details.partition("|")
+    entity = select_entity(memory, campaign, name.strip())
+    if entity["category"] != "npc":
+        raise ValueError("Portrait management requires a known NPC.")
+    key = portrait_key(campaign, "individual", name, entity)
+    if operation == "profile":
+        with memory.connect() as db:
+            facts, appearance, preferences, _ = profiles.get_profile(db, key)
+            if separator:
+                payload = json.loads(extra)
+                if not isinstance(payload, dict) or set(payload) - {"appearance", "settings"}:
+                    raise ValueError("Supply a JSON object with appearance or settings.")
+                appearance = profiles.appearance(payload["appearance"]) if "appearance" in payload else appearance
+                preferences = profiles.settings(payload["settings"], strict=True) if "settings" in payload else preferences
+                profiles.profile_settings(db, key, preferences, appearance)
+            visual = {k: v for k, v in {**facts, **entity["facts"]}.items() if k in profiles.VISUAL_KEYS}
+            return {"text": f"{entity['name']} portrait profile\n" + json.dumps(
+                {"established": visual, "appearance": appearance, "settings": preferences}, ensure_ascii=False)}
+    existing = artwork_for(memory, campaign, "individual", entity["name"], entity, adopt=True)
+    with memory.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        for label in dict.fromkeys((key[1], entity["name"], *entity["aliases"])):
+            route, image, _ = art_paths(memory, campaign, "individual", label)
+            for candidate in sorted(image.parent.glob(image.stem + "*.png")):
+                if re.fullmatch(re.escape(image.stem) + r"(?:-[a-f0-9]{12})?\.png", candidate.name) and valid_art(candidate):
+                    db.execute("INSERT OR IGNORE INTO portrait_versions(campaign,subject,route) VALUES(?,?,?)",
+                               (*key, route.rsplit("/", 1)[0] + "/" + candidate.name))
+        if existing:
+            db.execute("INSERT OR IGNORE INTO portrait_versions(campaign,subject,route) VALUES(?,?,?)", (*key, existing[0]))
+        if operation in {"lock", "unlock"}:
+            if operation == "lock" and not existing:
+                raise ValueError("Generate or select a portrait before locking it.")
+            db.execute("""
+                INSERT INTO portrait_profiles(campaign,subject,locked) VALUES(?,?,?)
+                ON CONFLICT(campaign,subject) DO UPDATE SET locked=excluded.locked
+            """, (*key, int(operation == "lock")))
+            return {"text": f"{entity['name']} portrait {operation}ed."}
+        versions = db.execute("""
+            SELECT rowid AS id,route,seed,prompt,negative FROM portrait_versions WHERE campaign=? AND subject=? ORDER BY rowid
+        """, key).fetchall()
+        if operation == "prompt":
+            selected = next((row for row in versions if (
+                str(row["id"]) == extra.strip() if separator else existing and row["route"] == existing[0]
+            )), None)
+            if not selected or not selected["prompt"]:
+                raise ValueError("No stored prompt for this version.")
+            return {"text": "Positive prompt\n" + selected["prompt"] + "\nNegative prompt\n" + selected["negative"]}
+        if operation == "restore":
+            selected = next((row for row in versions if str(row["id"]) == extra.strip()), None)
+            if not selected or not valid_art(image_path(memory, selected["route"])):
+                raise ValueError("Choose an available version ID from (portrait versions NAME).")
+            db.execute("""
+                INSERT INTO portrait_assets(campaign,subject,route) VALUES(?,?,?)
+                ON CONFLICT(campaign,subject) DO UPDATE SET route=excluded.route
+            """, (*key, selected["route"]))
+            result = {"text": f"Restored {entity['name']} portrait version {selected['id']}.", "image": selected["route"]}
+        else:
+            current = existing[0] if existing else ""
+            locked = profiles.get_profile(db, key)[3]
+            lines = [f"{entity['name']} portrait versions" + (" (locked)" if locked else "")]
+            lines.extend(f"{row['id']}  " + ("current  " if row["route"] == current else "")
+                         + (f"seed {row['seed']}" if row["seed"] is not None else "legacy")
+                         for row in versions)
+            return {"text": "\n".join(lines) if versions else "No saved portrait versions."}
+    refresh_character_note(memory, campaign)
+    return result
+
+
+def command(memory,campaign,text,*,defaults=None,on_rendering=None):
     switch=re.fullmatch(r"\(\s*auto\s+art\s+(on|off|status)\s*\)",text,re.I)
     if switch:
         value=switch[1].lower()
         if value != "status":
             set_auto(value=="on")
         return {"action":"reply","text":"✓ Automatic illustrations "+("enabled." if auto_enabled() else "disabled."),"setting":True}
+    management = re.fullmatch(r"\(\s*portrait\s+(profile|versions|prompt|restore|lock|unlock)\s+(.+?)\s*\)", text, re.I)
+    if management:
+        try:
+            result = portrait_management(memory, campaign, management[1].lower(), management[2])
+            return {"action": "reply", "setting": True, **result}
+        except (ValueError, OSError, sqlite3.Error) as error:
+            return {"action": "reply", "setting": True, "text": str(error)}
     match=re.fullmatch(r"\(\s*render\s+(.+?)\s*\)",text,re.I)
     if not match:
         return None
     try:
-        name=match.group(1).strip()
-        force=False
+        name, _, edit = match.group(1).partition("|")
+        name, edit = name.strip(), edit.strip()
+        force=bool(edit)
         if name.casefold().startswith("again "):
             name=name[6:].strip()
             force=True
@@ -628,7 +830,10 @@ def command(memory,campaign,text):
             try:
                 if not entity:
                     raise ValueError("NPC visual facts not yet indexed")
-                prompt=entity_prompt(entity,scene=scene or known_scene(memory,campaign,entity))
+                if entity["category"] == "npc" and (edit or not fact_text(entity["facts"], VISUAL | profiles.VISUAL_KEYS)):
+                    prompt = portrait_prompt("", scene or known_scene(memory,campaign,entity))
+                else:
+                    prompt=entity_prompt(entity,scene=scene or known_scene(memory,campaign,entity))
             except ValueError:
                 # A render may finish before memory indexing. Use the existing
                 # generated portrait's recorded visible prompt in that case.
@@ -643,7 +848,8 @@ def command(memory,campaign,text):
                 for style in (PORTRAIT_STYLE, OLD_PORTRAIT_STYLE, "fantasy RPG character portrait, detailed fantasy illustration, expressive face, natural lighting, clothed", "fantasy RPG character portrait, clothed"):
                     old_prompt=old_prompt.removeprefix(style).lstrip(", ")
                 prompt=portrait_prompt(old_prompt) if kind=="individual" else old_prompt
-        route,reused=cached_art(memory,campaign,kind,name,prompt,entity,force=force)
+        route,reused=cached_art(memory,campaign,kind,name,prompt,entity,force=force,on_rendering=on_rendering,
+                                defaults=defaults,edit=edit)
         return {"action":"reply","text":f"✓ Illustration of {name} — "+("reused from library." if reused else "saved to Obsidian."),"image":route,"setting":True}
     except (OSError,ValueError,KeyError,TypeError,HTTPException,sqlite3.Error) as error:
         print("Render failed:",error,flush=True)

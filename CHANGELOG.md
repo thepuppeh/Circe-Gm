@@ -4,6 +4,15 @@ Versions identify Circe repository releases. Foundry module and bridge runtime v
 
 ## Unreleased
 
+### v10.1.0-dev.5 checkpoint
+
+- Bridge `10.1.0-dev.5`, Foundry module `9.2.0`.
+- Persist visual profiles on canonical NPC identities and build distinct prompts for NPCs, species, and environments.
+- Add Foundry world artwork defaults, per-NPC appearance overrides, and separate positive and negative prompt guidance. Restrict artistic adult nudity to confirmed adult NPCs.
+- Save portrait versions with their seeds and prompts. Inspect, restore, or lock the preferred version without overwriting existing images.
+- Queue manual renders in the updated Foundry client so narration can continue alongside automatic or manual artwork.
+- Recover grounded appearance details for older NPCs from saved narration and earlier portrait metadata. Refuse regeneration when the NPC has no supported visual identity.
+
 ## v10.1.0-dev.4 — 2026-12-02
 
 - Bridge `10.1.0-dev.4`, Foundry module `9.1.0`.

@@ -23,6 +23,147 @@ def decision(kind, name, species=""):
 
 
 class PortraitTests(MemoryFixture):
+    def test_regeneration_combines_named_transcript_with_legacy_portrait_metadata(self):
+        npc = self.entity("Rusk", alias="Night Watch")
+        self.turn("I ask the guard his name.", "The half-orc guard pauses. His one good eye narrows. "
+                  "'Name\'s Rusk, traveler.' He crosses his beefy arms. A tall elf passes.")
+        self.turn("I look around.", "Rusk has an elf's satchel.")
+        route, image, note = circe_art.art_paths(self.memory, "alpha", "individual", f"npc-{npc}")
+        image.parent.mkdir(parents=True)
+        image.write_bytes(PNG)
+        note.write_text(circe_art.metadata("illustration") + "Type: individual\n\n**Prompt:** " +
+                        circe_art.portrait_prompt("half-orc, tall, eye patch"), encoding="utf-8")
+        with patch.object(circe_art, "render_image", return_value=PNG) as render:
+            result = circe_art.command(self.memory, "alpha", "(render again Night Watch)")
+        self.assertIn("image", result)
+        prompt = render.call_args.args[0]
+        for detail in ("ancestry: half-orc", "occupation: guard", "gender: male", "build: beefy",
+                       "eyes: one good eye", "height: tall", "markings: eye patch"):
+            self.assertIn(detail, prompt)
+        self.assertNotIn("elf", prompt)
+        self.assertIn(prompt, circe_art.command(self.memory, "alpha", "(portrait prompt Rusk)")["text"])
+        self.assertEqual(circe_art.image_path(self.memory, route).read_bytes(), PNG)
+
+    def test_unknown_appearance_does_not_render_a_generic_replacement(self):
+        self.entity("Rusk", occupation="guard")
+        self.turn("I ask about Rusk.", "An elf slips past you. Rusk has left.")
+        with patch.object(circe_art, "render_image") as render:
+            result = circe_art.command(self.memory, "alpha", "(render again Rusk)")
+        self.assertIn("No supported appearance", result["text"])
+        self.assertNotIn("image", result)
+        render.assert_not_called()
+
+    def test_portrait_profiles_preserve_visual_details_across_ancestries_and_restarts(self):
+        examples = [
+            ("Mira", "dwarf", "black braids", "stocky", "armorer", "leather apron", "steel hammer", "Five Kings Mountains"),
+            ("Xirin", "kobold", "a rust-red crest", "slender", "scout", "blue cloak", "shortbow", "river clan"),
+            ("Olan", "orc", "grey curls", "broad shoulders", "baker", "linen tunic", "bread paddle", "Belkzen"),
+            ("Pasha", "leshy", "fern fronds", "sturdy", "herbalist", "woven vest", "herb pouch", "Verduran Forest"),
+            ("Saffi", "catfolk", "short russet fur", "lithe", "navigator", "canvas coat", "sextant", "coastal guild"),
+        ]
+        with patch.object(circe_art, "render_image", return_value=PNG) as render:
+            for name, ancestry, hair, frame, job, outfit, gear, culture in examples:
+                self.entity(name, ancestry=ancestry, hair=hair, physique=frame, age="adult",
+                            occupation=job, clothing=outfit, equipment=gear, culture=culture,
+                            facial_features="angular cheekbones")
+                result = circe_art.command(self.memory, "alpha", f"(render {name})")
+                self.assertIn("image", result)
+                prompt = render.call_args.args[0]
+                for detail in (ancestry, hair, frame, job, outfit, gear, culture, "angular cheekbones"):
+                    self.assertIn(detail, prompt)
+            self.memory = self.open_memory()
+            circe_art.command(self.memory, "alpha", "(render again Mira)")
+            regenerated = render.call_args.args[0]
+            self.assertIn("black braids", regenerated)
+            self.assertIn("steel hammer", regenerated)
+            self.assertNotEqual(render.call_args_list[0].args[1], render.call_args.args[1])
+
+    def test_profile_settings_adult_gate_and_workflow_types(self):
+        self.entity("Confirmed", ancestry="elf", age="adult", clothing="linen robe")
+        self.entity("Unknown", ancestry="dwarf", age="80", clothing="linen robe")
+        self.entity("Young", ancestry="human", age="adult 12", appearance="young-looking", clothing="linen robe")
+        defaults = {"coverage": "artistic adult nudity", "realism": "realistic", "detail": "high"}
+        with patch.object(circe_art, "render_image", return_value=PNG) as render:
+            for name, enabled in (("Confirmed", True), ("Unknown", False), ("Young", False)):
+                self.assertIn("image", circe_art.command(self.memory, "alpha", f"(render {name})", defaults=defaults))
+                prompt, seed, prefix = render.call_args.args
+                graph = circe_art.workflow(prompt, seed, prefix)
+                self.assertIn("8", graph)
+                self.assertEqual(prompt.nude, enabled)
+                self.assertEqual("linen robe" in prompt, not enabled)
+                self.assertIn("high visual detail", prompt)
+            self.assertIn("image", circe_art.command(self.memory, "alpha", "(render species wolf)", defaults=defaults))
+            creature, seed, prefix = render.call_args.args
+            self.assertNotIn("8", circe_art.workflow(creature, seed, prefix))
+            self.assertFalse(creature.nude)
+            self.entity("Old Mill", category="location", description="an oak building")
+            self.assertIn("image", circe_art.command(self.memory, "alpha", "(render Old Mill)", defaults=defaults))
+            environment, seed, prefix = render.call_args.args
+            self.assertNotIn("8", circe_art.workflow(environment, seed, prefix))
+            self.assertIn("oak building", environment)
+            self.assertFalse(environment.nude)
+            circe_art.command(self.memory, "alpha", "(render again Confirmed)",
+                              defaults={**defaults, "pose": "suggestive"})
+            self.assertFalse(render.call_args.args[0].nude)
+
+    def test_versions_lock_restore_and_overrides_survive_restart(self):
+        entity_id = self.entity("Stone", alias="Grey", ancestry="dwarf", hair="brown", age="adult")
+        with patch.object(circe_art, "render_image", return_value=PNG) as render:
+            first = circe_art.command(self.memory, "alpha", "(render Stone)")["image"]
+            circe_art.command(self.memory, "alpha", "(portrait lock Grey)")
+            updated = circe_art.command(self.memory, "alpha", '(portrait profile Grey | {"appearance":{"hair":"silver"},"settings":{"negative":"fog"}})')
+            self.assertIn("silver", updated["text"])
+            self.memory = self.open_memory()
+            second = circe_art.command(self.memory, "alpha", "(render again Grey | blue scarf)")["image"]
+            self.assertNotEqual(first, second)
+            self.assertIn("hair: silver", render.call_args.args[0])
+            self.assertIn("blue scarf", render.call_args.args[0])
+            self.assertIn("fog", render.call_args.args[0].negative)
+            self.assertEqual(circe_art.command(self.memory, "alpha", "(render Stone)")["image"], first)
+            versions = circe_art.command(self.memory, "alpha", "(portrait versions Stone)")["text"]
+            self.assertIn("(locked)", versions)
+            with self.memory.connect() as db:
+                version = db.execute("SELECT rowid,seed FROM portrait_versions WHERE route=?", (second,)).fetchone()
+                self.assertEqual(db.execute("SELECT count(*) FROM portrait_versions WHERE subject=?", (f"npc-{entity_id}",)).fetchone()[0], 2)
+            restored = circe_art.command(self.memory, "alpha", f"(portrait restore Grey | {version['rowid']})")
+            self.assertEqual(restored["image"], second)
+            self.memory = self.open_memory()
+            self.assertEqual(circe_art.command(self.memory, "alpha", "(render Stone)")["image"], second)
+            self.assertTrue(circe_art.image_path(self.memory, first).exists())
+            circe_art.command(self.memory, "alpha", "(portrait unlock Stone)")
+            self.assertNotIn("(locked)", circe_art.command(self.memory, "alpha", "(portrait versions Grey)")["text"])
+
+    def test_manual_render_returns_before_comfyui_and_does_not_change_narration_preferences(self):
+        self.entity("Stone", ancestry="dwarf")
+        entered, release = threading.Event(), threading.Event()
+
+        def renderer(*args):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("test release")
+            return PNG
+
+        jobs = circe_art.AutomaticArtwork()
+        with patch.object(circe_bridge, "ARTWORK", jobs), patch.object(circe_bridge, "MEMORY", self.memory), \
+                patch.object(circe_bridge, "set_lewd") as tone, patch.object(circe_art, "render_image", renderer):
+            result = circe_bridge.gm_turn({"campaign": "alpha", "text": "(render Stone)", "artworkAsync": True,
+                                           "autoArtwork": False, "artwork": {"detail": "high"}})
+            self.assertTrue(result["manual_art"])
+            job = result["art_job"]
+            try:
+                self.assertTrue(entered.wait(4))
+                self.assertEqual(jobs.poll("alpha", job)["art_state"], "rendering")
+            finally:
+                release.set()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                completion = jobs.poll("alpha", job)
+                if completion and completion["art_state"] == "ready":
+                    break
+                time.sleep(0.01)
+            self.assertIn("image", completion)
+            tone.assert_not_called()
+
     def setUp(self):
         super().setUp()
         self.auto = self.root / "art-settings.json"

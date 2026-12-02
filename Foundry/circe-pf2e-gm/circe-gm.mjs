@@ -1,9 +1,23 @@
 const MODULE_ID = "circe-pf2e-gm";
+const MODULE_VERSION = "9.2.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
 const POTION_NAME = "Healing Potion (Minor)";
 let busy = false;
+const ARTWORK_SETTINGS = {
+    coverage: {name:"Artwork clothing coverage", default:"modest",
+        choices:{modest:"Modest", standard:"Standard", "artistic adult nudity":"Artistic adult nudity"}},
+    pose: {name:"Artwork pose", default:"neutral",
+        choices:{neutral:"Neutral", dynamic:"Dynamic", suggestive:"Suggestive (clothed adult)"}},
+    realism: {name:"Artwork realism", default:"painted",
+        choices:{stylized:"Stylized", painted:"Painted", realistic:"Realistic"}},
+    detail: {name:"Artwork detail", default:"standard",
+        choices:{simple:"Simple", standard:"Standard", high:"High"}},
+    consistency: {name:"Artwork character consistency", default:true},
+    positive: {name:"Artwork positive prompt", default:""},
+    negative: {name:"Artwork negative prompt", default:""},
+};
 
 Hooks.once("init", () => {
     game.settings.register(MODULE_ID, "playerActorId", {
@@ -19,6 +33,11 @@ Hooks.once("init", () => {
         name:"Automatic artwork", hint:"Generate a portrait at a first meaningful encounter. Manual renders stay available.",
         scope:"world", config:true, type:Boolean, default:true,
     });
+    for (const [key, options] of Object.entries(ARTWORK_SETTINGS)) {
+        game.settings.register(MODULE_ID, "artwork_" + key, {
+            ...options, scope:"world", config:true, type:key === "consistency" ? Boolean : String,
+        });
+    }
 });
 
 Hooks.once("ready", () => {
@@ -64,7 +83,7 @@ Hooks.once("ready", () => {
             });
         };
     }
-    console.info("Circe PF2e GM 9.1.0: chat handler ready");
+    console.info("Circe PF2e GM " + MODULE_VERSION + ": chat handler ready");
     CHAT_COMMANDS[MODULE_ID + "-mode"] = {
         rgx: /^\/circe\s+(chat|sources)\s+(on|off)\s*$/i,
         async fn(_command,match) {
@@ -387,11 +406,11 @@ function artHTML(path) {
     return '<p><img src="'+escapeChat(url)+'" alt="Circe illustration" style="max-width:100%;height:auto;"></p>';
 }
 
-async function watchPortrait(url, campaign, snapshot, jobId, actor) {
+async function watchPortrait(url, campaign, snapshot, jobId, actor, manual=false) {
     let announced = false;
     const deadline = Date.now() + 465000;
     try {
-        while (Date.now() < deadline && game.world?.id === campaign && game.settings.get(MODULE_ID,"automaticArtwork")) {
+        while (Date.now() < deadline && game.world?.id === campaign && (manual || game.settings.get(MODULE_ID,"automaticArtwork"))) {
             const response = await fetch(url, {
                 method:"POST", headers:{"Content-Type":"application/json"},
                 body:JSON.stringify({actor:snapshot.actor,hp:snapshot.hp,maxHp:snapshot.maxHp,potions:snapshot.potions,
@@ -400,7 +419,7 @@ async function watchPortrait(url, campaign, snapshot, jobId, actor) {
             });
             if (!response.ok || response.status === 204) return;
             const art = await response.json();
-            if (game.world?.id !== campaign || !game.settings.get(MODULE_ID,"automaticArtwork")) return;
+            if (game.world?.id !== campaign || (!manual && !game.settings.get(MODULE_ID,"automaticArtwork"))) return;
             const name = art.portrait_name ?? (art.image ? art.text : null);
             if (!announced && typeof name === "string" && name) {
                 ui.notifications.info("Generating portrait of " + name + "...");
@@ -412,10 +431,10 @@ async function watchPortrait(url, campaign, snapshot, jobId, actor) {
             }
             const html = artHTML(art.image);
             if (html) await say("<p>"+escapeChat(String(art.text ?? "Illustration"))+"</p>"+html,actor);
-            else if (art.art_error && announced) ui.notifications.warn(art.art_error);
+            else if (art.art_error && (manual || announced)) ui.notifications.warn(art.art_error);
             return;
         }
-        if (announced && Date.now() >= deadline) ui.notifications.warn("Portrait timed out. Use (render NAME) to retry.");
+        if ((manual || announced) && Date.now() >= deadline) ui.notifications.warn("Portrait timed out. Use (render NAME) to retry.");
     } catch (error) {
         if (announced) ui.notifications.warn("The automatic portrait could not be retrieved.");
         console.warn("Circe automatic illustration skipped", error);
@@ -429,12 +448,15 @@ async function sendToPython(action, text) {
     const url = "http://127.0.0.1:38765/tester";
     const campaign = game.world?.id;
     const autoArtwork = game.settings.get(MODULE_ID, "automaticArtwork");
+    const artwork = Object.fromEntries(Object.keys(ARTWORK_SETTINGS).map(key =>
+        [key, game.settings.get(MODULE_ID, "artwork_" + key)]));
     let response;
     try {
         response = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...snapshot, campaign, clientVersion:"9.1.0", action, text, history, autoArtwork }),
+            body: JSON.stringify({ ...snapshot, campaign, clientVersion:MODULE_VERSION, action, text, history,
+                autoArtwork, artwork, artworkAsync:true }),
             signal: AbortSignal.timeout(action === "gm" ? (/^\(\s*render\s+/i.test(text ?? "") ? 360000 : 190000) : 5000),
         });
     } catch {
@@ -461,8 +483,8 @@ async function sendToPython(action, text) {
                 player: text.slice(0, 1500), gm: request.text.slice(0, 1500),
             }].slice(-4));
         }
-        if (autoArtwork && typeof request.art_job === "string" && /^[a-f0-9]{32}$/.test(request.art_job)) {
-            void watchPortrait(url, campaign, snapshot, request.art_job, actor);
+        if ((autoArtwork || request.manual_art === true) && typeof request.art_job === "string" && /^[a-f0-9]{32}$/.test(request.art_job)) {
+            void watchPortrait(url, campaign, snapshot, request.art_job, actor, request.manual_art === true);
         }
         return;
     }

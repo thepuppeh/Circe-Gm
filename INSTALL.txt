@@ -102,8 +102,8 @@ machine that also hosts an active campaign.
 Verify a test installation
 
 - Open http://127.0.0.1:38765/health and check the reported bridge version
-  against the source in use. The v10.1.0-dev.4 checkpoint reports bridge
-  10.1.0-dev.4 and uses Foundry module 9.1.0.
+  against the source in use. The v10.1.0-dev.5 checkpoint reports bridge
+  10.1.0-dev.5 and uses Foundry module 9.2.0.
 - In the test world, bind a disposable actor with /circe bind <actor name>.
   Try (character sheet), (my inventory), (memory status), and a narrated turn.
 - If configured, try (lore status) and (render status). Confirm potion use
@@ -122,6 +122,12 @@ Verify a test installation
 - Move between two scenes in a disposable campaign and use (scene status)
   before and after the move. Restart the test bridge and check the same
   scene and unresolved events.
+- In the Foundry module settings, set artwork coverage, pose, realism,
+  detail, consistency, and prompt guidance for the test world. Restart
+  Foundry and verify the same settings. In the test campaign, try
+  (portrait profile NAME), (render again NAME), (portrait versions NAME),
+  and (portrait restore NAME | ID). Lock the preferred portrait and
+  verify a new render adds a version while the preferred image stays selected.
 
 The v10.1.0-dev.3 migration adds SQLite tables for source evidence,
 conflicts, and extraction failures. Existing facts, events, and transcripts
@@ -137,6 +143,12 @@ The v10.1.0-dev.4 upgrade adds SQLite scene tracking and event grouping.
 Verify (scene status), (memory status), and an established character on a
 campaign copy before switching versions. Use the pre-upgrade snapshot if
 rolling back requires the earlier database format.
+
+The v10.1.0-dev.5 upgrade adds SQLite portrait profiles and version history.
+Keep the campaign database and exported illustration files together during
+backup and rollback. Existing portrait routes and PNG files remain valid.
+The existing ComfyUI checkpoint and portrait LoRA configuration still apply.
+See README.md for portrait commands and the confirmed-adult coverage rule.
 
 The bridge treats NPCs that already exist when the artwork schema is added
 as established. Their existing portraits stay reusable through names and

@@ -4,9 +4,9 @@ Circe is a local AI gamemaster prototype for Pathfinder 2e. Foundry VTT supplies
 
 Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure local paths, and check the bridge and Foundry connection. The project is still in development.
 
-## v10.1.0-dev.4
+## v10.1.0-dev.5
 
-This development checkpoint pairs bridge `10.1.0-dev.4` (reported by `/health`) with Foundry module `9.1.0` for Foundry VTT 13. It adds persistent SQLite scenes, evidence-backed scene updates, and recovery from recent saved transcripts. Back up the campaign database before upgrading and verify the migration using a copy. [Upgrade and recovery](INSTALL.txt) · [Changelog](CHANGELOG.md)
+This development checkpoint pairs bridge `10.1.0-dev.5` (reported by `/health`) with Foundry module `9.2.0` for Foundry VTT 13. It adds persistent portrait profiles, Foundry artwork preferences, and portrait version management. Back up the campaign database before upgrading and verify the migration using a copy. [Upgrade and recovery](INSTALL.txt) · [Changelog](CHANGELOG.md)
 
 ## Source layout
 
@@ -80,11 +80,29 @@ Repeated summaries share a retrieval group. Each original transcript, source tur
 - **NPC recognition.** Indirect introductions, unclear speakers, and multiple plausible identities can leave a character unnamed, absent from the roster, or represented by separate records. A shared name alone is insufficient to merge records. Check `(scene status)` and `(character NAME)`. Use `(scene repair TURN)` for a missed introduction in the most recent saved exchange, or `(merge npc OLD into CANONICAL)` once you have confirmed both records describe the same person.
 - **Narrative hallucination.** The narration model can invent details, contradict established facts, or repeat a reply even after a retry. Scene validation checks whether the selected excerpt supports the state change in the completed narration. It cannot establish that the narration is accurate about campaign history, official Pathfinder lore, or PF2e rules. Use the Foundry sheet for actor state and explicit memory corrections for campaign facts.
 
-## Automatic artwork
+## Artwork and portraits
 
 Foundry can show one new portrait on a first meaningful encounter. The portrait renders in the background while play continues. The bridge keys individual portraits by campaign and SQLite NPC ID, so a rename or alias can reuse the same artwork. Generic creatures share species artwork. Existing artwork stays available through `(render NAME)`, and `(render again NAME)` saves a separate version.
 
 Use **Automatic artwork** in the Circe Foundry module settings to control automatic illustrations for that world. The bridge's `(auto art on)`, `(auto art off)`, and `(auto art status)` commands control its local setting across worlds.
+
+Foundry world settings also control coverage, pose, realism, detail, character consistency, and positive and negative prompt guidance. These settings are independent of narration tone. Only a confirmed adult age fact in SQLite enables artistic adult nudity for an NPC. An ambiguous age or conflicting appearance keeps the prompt clothed. Suggestive poses are clothed and adult-only. Custom prompts and appearance overrides are bounded visual guidance.
+
+Use the following commands in Foundry. Names and aliases resolve to the same NPC ID.
+
+| Command | Result |
+| --- | --- |
+| `(portrait profile NAME)` | Show established visual facts and overrides. |
+| `(portrait profile NAME \| {"appearance":{"hair":"silver"},"settings":{"detail":"high"}})` | Replace the supplied override maps. Use an empty object to clear a map. Appearance overrides affect artwork and leave campaign facts intact. |
+| `(render again NAME \| blue scarf, soft side lighting)` | Queue a new seed with one-time prompt guidance. Remove the pipe and guidance for an ordinary regeneration. |
+| `(portrait versions NAME)` | List saved versions, including the preferred version and its lock state. |
+| `(portrait prompt NAME)`, `(portrait prompt NAME \| ID)` | Show the recorded positive and negative prompts for the preferred or specified version. |
+| `(portrait restore NAME \| ID)` | Select a previous image without rendering again, including while locked. |
+| `(portrait lock NAME)`, `(portrait unlock NAME)` | Freeze or release the preferred image. A render while locked adds a version without replacing the preferred one. |
+
+NPC portraits, species art, and environments use distinct prompt profiles. Regenerations keep established visual facts where available. Character consistency also reuses previously recorded visual fields that no longer appear in memory. Different seeds can still produce different faces and details. ComfyUI outputs are model-dependent and are not reviewed automatically. Older Foundry clients retain the original synchronous manual render path.
+
+For older NPC records with sparse facts, regeneration can recover attributed physical details from saved narration and prior portrait metadata. Recovered details stay in the artwork profile. If no supported appearance is available, the bridge asks for an appearance override or an indexed description before rendering.
 
 ## Development
 
