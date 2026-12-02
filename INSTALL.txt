@@ -102,10 +102,18 @@ machine that also hosts an active campaign.
 Verify a test installation
 
 - Open http://127.0.0.1:38765/health and check the reported bridge version
-  against the source in use. The v10.1.0-dev.6 checkpoint reports bridge
-  10.1.0-dev.6 and uses Foundry module 9.3.0.
+  against the source in use. The v10.1.0-dev.7 checkpoint reports bridge
+  10.1.0-dev.7 and uses Foundry module 9.4.0.
 - In the test world, bind a disposable actor with /circe bind <actor name>.
   Try (character sheet), (my inventory), (memory status), and a narrated turn.
+- Use a bound PF2e player character to try a mundane action, a risky skill
+  action, and a secret Perception check. Verify that only the risky actions
+  offer a roll. In Circe GM's world settings, try Automatic, Confirm, and
+  Manual Roll Handling. In Manual, use the bound sheet on the active GM's
+  client. Try an unrelated statistic, then the requested one. Decline one
+  Confirm request and cancel one Manual request with /circe cancel-check.
+  Verify that cancellation leaves the scene as it was and that secret rolls
+  and their result reports stay GM-only.
 - If configured, try (lore status) and (render status). Confirm potion use
   only on a disposable actor because it updates actor state.
 - Try (character), (location), (history), (sheet), and (pdf saving throws).

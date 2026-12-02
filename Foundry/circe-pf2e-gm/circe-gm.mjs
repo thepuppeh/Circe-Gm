@@ -1,5 +1,5 @@
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.3.0";
+const MODULE_VERSION = "9.4.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -31,6 +31,10 @@ Hooks.once("init", () => {
         default: "",
     });
     game.settings.register(MODULE_ID,"directChat",{name:"Direct Circe chat",scope:"world",config:true,type:Boolean,default:true});
+    game.settings.register(MODULE_ID, "rollHandling", {
+        name: "Roll Handling", scope: "world", config: true, type: String, default: "confirm",
+        choices: {automatic: "Automatic", confirm: "Confirm", manual: "Manual"},
+    });
     game.settings.register(MODULE_ID,"pdfEvidence",{name:"Show PDF evidence",scope:"world",config:true,type:Boolean,default:true});
     game.settings.register(MODULE_ID,"automaticArtwork",{
         name:"Automatic artwork", hint:"Generate a portrait at a first meaningful encounter. Manual renders stay available.",
@@ -67,7 +71,7 @@ Hooks.once("ready", () => {
                     if (key !== MODULE_ID && !key.startsWith(MODULE_ID + "-")) continue;
                     const match = text.match(command.rgx);
                     if (match) {
-                        await command.fn.call(this, text, match);
+                        queueCirceChat(() => command.fn.call(this, text, match));
                         return;
                     }
                 }
@@ -80,11 +84,10 @@ Hooks.once("ready", () => {
             if (!text || !game.settings.get(MODULE_ID,"directChat") || game.users.activeGM?.id !== game.user.id) {
                 return originalProcessMessage.call(this,message,...args);
             }
-            await runCommand(async () => {
+            queueCirceChat(() => runCommand(async () => {
                 await sayPlayer(text);
-                if (/^i drink (it|the potion)\.?$/i.test(text)) await drink();
-                else await sendToPython("gm",text);
-            });
+                await sendToPython("gm",text);
+            }));
         };
     }
     console.info("Circe PF2e GM " + MODULE_VERSION + ": chat handler ready");
@@ -127,13 +130,13 @@ Hooks.once("ready", () => {
             return false;
         },
     };
-    CHAT_COMMANDS[MODULE_ID + "-drink"] = {
-        rgx: /^i drink (it|the potion)\.?\s*$/i,
-        async fn(_command, match) {
-            await runCommand(async () => {
-                await sayPlayer(match[0].trim());
-                await drink();
-            });
+    CHAT_COMMANDS[MODULE_ID + "-cancel-check"] = {
+        rgx: /^\/circe\s+cancel-check\s*$/i,
+        fn() {
+            if (game.user.isGM && game.users.activeGM?.id === game.user.id) {
+                if (pendingManualCheck) pendingManualCheck(null);
+                else ui.notifications.info("No manual Circe check is pending.");
+            }
             return false;
         },
     };
@@ -150,6 +153,19 @@ Hooks.once("ready", () => {
         },
     };
 });
+
+function queueCirceChat(command) {
+    // Foundry clears the submitting editor after processMessage returns.
+    // A roll or chat document can rerender that editor while a command waits.
+    setTimeout(async () => {
+        try {
+            await command();
+        } catch (error) {
+            ui.notifications.error(error.message);
+            console.error(error);
+        }
+    }, 0);
+}
 
 // Parse composer markup in an inert document; never insert it into the live page.
 function chatInputText(message) {
@@ -220,7 +236,164 @@ function scalar(v) {
 }
 function statInfo(s) {
     if (!s) return undefined;
-    return { mod: number(s.check?.mod ?? s.mod ?? s.totalModifier ?? s.value), rank: number(s.rank), dc: number(s.dc?.value ?? (typeof s.dc === "number" ? s.dc : undefined)) };
+    const mod = [s.check?.mod, s.check?.totalModifier, s.mod, s.totalModifier, s.value].map(number).find(v => v !== undefined);
+    return { mod, rank: number(s.rank ?? s.proficiency?.rank), dc: number(s.dc?.value ?? (typeof s.dc === "number" ? s.dc : undefined)) };
+}
+const STATISTIC_ALIASES = {
+    acr:"acrobatics", arc:"arcana", ath:"athletics", cra:"crafting", dec:"deception", dip:"diplomacy",
+    itm:"intimidation", med:"medicine", nat:"nature", occ:"occultism", prf:"performance", rel:"religion",
+    soc:"society", ste:"stealth", sur:"survival", thi:"thievery", prc:"perception", per:"perception",
+};
+
+function statisticSlug(value) {
+    const slug = typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_]+/g, "-") : "";
+    return STATISTIC_ALIASES[slug] ?? slug;
+}
+
+function skillEntries(actor) {
+    const source = actor.skills ?? actor.system?.skills ?? {};
+    return typeof source.entries === "function" ? [...source.entries()] : Object.entries(source);
+}
+
+function nativeStatistic(actor, requested) {
+    const slug = statisticSlug(requested);
+    const entries = skillEntries(actor);
+    const aliasKeys = Object.keys(STATISTIC_ALIASES).filter(key => STATISTIC_ALIASES[key] === slug);
+    for (const key of [slug, ...aliasKeys]) {
+        const found = actor.getStatistic?.(key);
+        if (found) return found;
+    }
+    if (slug === "perception") return actor.perception ?? actor.system?.attributes?.perception;
+    return entries.find(([key, stat]) => statisticSlug(stat?.slug ?? key) === slug)?.[1];
+}
+const CHECK_DEGREES = ["critical failure", "failure", "success", "critical success"];
+
+function basicCheckDegree(die, total, dc) {
+    const margin = total - dc;
+    const degree = margin >= 10 ? 3 : margin >= 0 ? 2 : margin <= -10 ? 0 : 1;
+    return CHECK_DEGREES[Math.max(0, Math.min(3, degree + Number(die === 20) - Number(die === 1)))];
+}
+
+async function nativeSkillCheck(actor, plan) {
+    if (actor.type !== "character" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(plan.statistic) ||
+        ![10, 15, 20, 30, 40].includes(plan.dc) || !["public", "secret"].includes(plan.visibility)) {
+        throw new Error("Circe received an invalid PF2e skill check.");
+    }
+    const statistic = nativeStatistic(actor, plan.statistic);
+    const check = typeof statistic?.roll === "function" ? statistic : statistic?.check;
+    if (typeof check?.roll !== "function") throw new Error("This character has no native statistic for the requested check.");
+    const roll = await check.roll({dc:{value:plan.dc}, skipDialog:true, createMessage:false,
+        extraRollOptions:plan.roll_option === "action:climb" ? ["action:climb"] : [],
+        rollMode:plan.visibility === "secret" ? "blindroll" : "publicroll",
+        messageMode:plan.visibility === "secret" ? "blind" : "public"});
+    return roll ? nativeCheckResult(roll, plan, true) : null;
+}
+
+function nativeCheckResult(roll, plan, nativeDC) {
+    const dice = roll.dice?.filter(term => term.faces === 20) ?? [];
+    const results = dice.length === 1 ? dice[0].results.filter(result => result.active !== false && !result.discarded) : [];
+    const die = results.length === 1 ? results[0].result : undefined;
+    if (!Number.isInteger(die) || die < 1 || die > 20 || !Number.isInteger(roll.total)) {
+        throw new Error("Foundry did not return a usable native d20 check.");
+    }
+    const native = nativeDC ? (roll.degreeOfSuccess ?? roll.options?.degreeOfSuccess) : undefined;
+    const degree = Number.isInteger(native) ? CHECK_DEGREES[native] :
+        CHECK_DEGREES.includes(native) ? native : undefined;
+    return {statistic:plan.statistic, dc:plan.dc, die, total:roll.total, modifier:roll.total-die,
+        degree:degree ?? basicCheckDegree(die, roll.total, plan.dc), source:degree ? "native" : "basic"};
+}
+
+let pendingManualCheck = null;
+function waitForManualCheck(actor, plan) {
+    const secret = plan.visibility === "secret";
+    const recipients = game.users.filter(user => user.isGM).map(user => user.id);
+    const matches = (message, authorId) => {
+        const context = message.flags?.pf2e?.context;
+        return authorId === game.user.id &&
+            context?.origin?.actor === actor.uuid && message.speaker?.actor === actor.id &&
+            ["skill-check", "perception-check"].includes(context.type) && !context.isReroll &&
+            Array.isArray(context.options) && context.options.includes("check:statistic:" + plan.statistic) &&
+            (context.dc == null || context.dc.value === plan.dc) &&
+            message.rolls?.length === 1 && !message.rolls[0].isReroll;
+    };
+    return new Promise(resolve => {
+        const finish = result => {
+            if (pendingManualCheck !== finish) return;
+            pendingManualCheck = null;
+            clearTimeout(timer);
+            Hooks.off("preCreateChatMessage", before);
+            Hooks.off("createChatMessage", after);
+            resolve(result);
+        };
+        const before = Hooks.on("preCreateChatMessage", (message, _data, _options, authorId) => {
+            if (secret && matches(message, authorId)) {
+                if (!recipients.length) return false;
+                try {
+                    message.updateSource({whisper: recipients, blind: true});
+                } catch {
+                    ui.notifications.warn("Foundry could not make the requested roll secret.");
+                    return false;
+                }
+            }
+        });
+        const after = Hooks.on("createChatMessage", (message, _options, authorId) => {
+            if (!matches(message, authorId)) return;
+            const privateRoll = message.blind || message.whisper?.length;
+            if (secret ? (!message.blind || !message.whisper?.length ||
+                !message.whisper.every(id => recipients.includes(id))) : privateRoll) return;
+            let stillBound = false;
+            try {
+                stillBound = game.users.activeGM?.id === game.user.id && getActiveActor().uuid === actor.uuid;
+            } catch {
+                // The actor may have been deleted or unbound while the check was pending.
+            }
+            if (!stillBound) {
+                ui.notifications.warn("The active character or GM changed. Repeat your action.");
+                finish(null);
+                return;
+            }
+            try {
+                finish(nativeCheckResult(message.rolls[0], plan, message.flags.pf2e.context.dc != null));
+            } catch (error) {
+                ui.notifications.warn(error.message);
+            }
+        });
+        const timer = setTimeout(() => {
+            ui.notifications.warn("The Circe check expired. Repeat your action to try again.");
+            finish(null);
+        }, 175000);
+        pendingManualCheck = finish;
+        const label = nativeStatistic(actor, plan.statistic)?.label ?? plan.statistic;
+        ui.notifications.info("Roll " + label + " on the bound character sheet" +
+            (secret ? "" : " using Public Roll") + ", or enter /circe cancel-check.");
+    });
+}
+
+async function confirmSkillCheck(actor, plan) {
+    const secret = plan.visibility === "secret";
+    const label = nativeStatistic(actor, plan.statistic)?.label ?? plan.statistic;
+    return foundry.applications.api.DialogV2.confirm({
+        window:{title:"Circe PF2e check"},
+        content:secret ? "<p>Continue with a secret PF2e check?</p>" :
+            "<p>Roll " + escapeChat(label) + " against DC " + plan.dc + "?</p><p>" + escapeChat(plan.reason ?? "") + "</p>",
+        rejectClose:false,
+    });
+}
+
+async function reportSkillCheck(actor, plan, result) {
+    const label = nativeStatistic(actor, plan.statistic)?.label ?? plan.statistic;
+    const mod = result.modifier >= 0 ? "+" + result.modifier : String(result.modifier);
+    const content = formatChat("Verified PF2e " + label + " check\n" +
+        "d20 " + result.die + ", modifier " + mod + ", total " + result.total + ", DC " + result.dc +
+        "\n**" + result.degree + "**");
+    if (plan.visibility === "secret") {
+        const recipients = game.users.filter(user => user.isGM).map(user => user.id);
+        if (!recipients.length) throw new Error("No GM is available to receive the secret check.");
+        await CONFIG.ChatMessage.documentClass.create({content, whisper:recipients,
+            speaker:{actor:actor.id,alias:"Circe (secret check)"}});
+    } else {
+        await say(content, actor);
+    }
 }
 function attributesOf(actor) {
     return Object.fromEntries(Object.entries(actor.system.abilities ?? {}).map(([k,v]) => [k, number(v.mod ?? v.value)]));
@@ -238,7 +411,6 @@ function characterSheet(actor) {
     }));
     const coins = actor.inventory?.coins;
     const currency = coins ? Object.fromEntries(["pp","gp","sp","cp"].map(k => [k,number(coins[k]) ?? 0])) : undefined;
-    const skillSource = actor.skills ?? sys.skills ?? {};
     const savesSource = actor.saves ?? sys.saves ?? {};
     const languages = details.languages?.value ?? sys.traits?.languages?.value ?? [];
     const entries = (actor.itemTypes.spellcastingEntry ?? []).map(entry => ({
@@ -262,10 +434,13 @@ function characterSheet(actor) {
         background: namesOf(actor,"background")[0], class: namesOf(actor,"class")[0],
         deity: namesOf(actor,"deity")[0], gender: scalar(details.gender), age: scalar(details.age),
         ethnicity: scalar(details.ethnicity), nationality: scalar(details.nationality),
-        attributes: attributesOf(actor), ac: number(attr.ac?.value), perception: statInfo(actor.perception ?? attr.perception),
+        attributes: attributesOf(actor), ac: number(attr.ac?.value), perception: statInfo(nativeStatistic(actor,"perception")),
         hp: {current:number(hp.value),max:number(hp.max),temp:number(hp.temp),voidHealing:scalar(hp.negativeHealing)},
         speeds: {land:number(attr.speed?.total ?? attr.speed?.value),other:(attr.speed?.otherSpeeds ?? []).map(s=>({type:s.type,value:number(s.total ?? s.value)}))},
-        skills: Object.fromEntries(Object.entries(skillSource).map(([k,v])=>[k,statInfo(v)])),
+        skills: Object.fromEntries(skillEntries(actor).map(([key,value]) => {
+            const slug = statisticSlug(value?.slug ?? key);
+            return [slug, statInfo(nativeStatistic(actor,slug) ?? value)];
+        })),
         saves: Object.fromEntries(Object.entries(savesSource).map(([k,v])=>[k,statInfo(v)])),
         classDC: number(actor.classDC?.dc?.value ?? attr.classDC?.value),
         focus: {value:number(sys.resources?.focus?.value),max:number(sys.resources?.focus?.max)},
@@ -459,7 +634,9 @@ async function sendToPython(action, text) {
         response = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...snapshot, campaign, clientVersion:MODULE_VERSION, action, text, history,
+            body: JSON.stringify({ ...snapshot, campaign, actor_uuid:actor.uuid, skillChecks:actor.type === "character",
+                inCombat: game.combat?.started === true,
+                clientVersion:MODULE_VERSION, action, text, history,
                 autoArtwork, artwork, artworkAsync:true }),
             signal: AbortSignal.timeout(action === "gm" ? (/^\(\s*render\s+/i.test(text ?? "") ? 360000 : 190000) : 5000),
         });
@@ -471,8 +648,36 @@ async function sendToPython(action, text) {
         ui.notifications.info("Python received the potion tester's status.");
         return;
     }
-    const request = await response.json();
+    let request = await response.json();
     if (action === "gm") {
+        if (request.action === "check") {
+            const offered = request;
+            const started = Date.now();
+            let result;
+            try {
+                const mode = game.settings.get(MODULE_ID, "rollHandling");
+                if (mode === "manual") result = await waitForManualCheck(actor, offered.check);
+                else if (mode === "automatic" || await confirmSkillCheck(actor, offered.check)) {
+                    if (Date.now() - started > 175000 || getActiveActor().uuid !== actor.uuid) {
+                        throw new Error("The check expired or the active character changed. Repeat your action.");
+                    }
+                    result = await nativeSkillCheck(actor, offered.check);
+                }
+            } catch (error) {
+                ui.notifications.warn(error.message);
+            }
+            const next = await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({...testerSnapshot(actor),campaign,actor_uuid:actor.uuid,action:"check-result",
+                    check_id:offered.check_id,result,cancelled:!result}),
+                signal:AbortSignal.timeout(190000)});
+            if (!next.ok) throw new Error("The bridge could not receive the Foundry check.");
+            request = {...await next.json(), history_player:offered.history_player ?? text,
+                ooc_replies:offered.ooc_replies};
+            if (result && request.setting !== true) {
+                if (offered.check.retry_seconds === 6) await game.time.advance(6);
+                await reportSkillCheck(actor, offered.check, result);
+            }
+        }
         const replies = [request, ...(Array.isArray(request.ooc_replies) ? request.ooc_replies : [])];
         if (!["drink", "status", "reply"].includes(request.action) ||
             (request.action === "reply" && typeof request.text !== "string")) {

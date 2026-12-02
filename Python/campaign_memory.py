@@ -486,6 +486,8 @@ class CampaignMemory:
 
         model = os.environ.get("CIRCE_EMBED_MODEL", "").strip()
         self.scenes = SceneStore(self.connect)
+        from pf2e_retries import CheckHistory
+        self.check_history = CheckHistory(self.connect)
         self.event_search = EventSearch(self.connect, embedder or (LocalEmbeddings(model) if model else None))
 
     @contextmanager

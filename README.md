@@ -4,9 +4,9 @@ Circe is a local AI gamemaster prototype for Pathfinder 2e. Foundry VTT supplies
 
 Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure local paths, and check the bridge and Foundry connection. The project is still in development.
 
-## v10.1.0-dev.6
+## v10.1.0-dev.7
 
-This development checkpoint pairs bridge `10.1.0-dev.6` (reported by `/health`) with Foundry module `9.3.0` for Foundry VTT 13. It adds persistent ComfyUI workflow selections, reference-image guidance, and GPU-aware artwork scheduling. Back up the campaign database before upgrading and verify the migration using a copy. [Upgrade and recovery](INSTALL.txt) · [Changelog](CHANGELOG.md)
+This development checkpoint pairs bridge `10.1.0-dev.7` (reported by `/health`) with Foundry module `9.4.0`. It adds Foundry-resolved PF2e skill checks. Back up the campaign database before upgrading and test the bridge and module together in a disposable world. [Setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
 
 ## Source layout
 
@@ -23,7 +23,25 @@ This development checkpoint pairs bridge `10.1.0-dev.6` (reported by `/health`) 
 
 The bridge selects `PF2eFoundryAdapter` in Python. Its contract covers adapter identity and guidance, payload validation, character context and commands, mechanical replies, direct actions, and logging. Keep ruleset-specific behavior there so narration, campaign memory, PDF retrieval, and art can stay independent of the adapter.
 
-SQLite holds authoritative campaign memory. Obsidian is an export view. Recent dialogue supplies scene context, exact names and aliases select relevant entities, and explicit recall searches bounded historical summaries. Foundry remains authoritative for actor state. PF2e prompt guidance does not implement deterministic rules validation.
+SQLite holds authoritative campaign memory. Obsidian is an export view. Recent dialogue supplies scene context, exact names and aliases select relevant entities, and explicit recall searches bounded historical summaries. Foundry remains authoritative for actor state.
+
+## PF2e skill checks
+
+Bind a PF2e player character in Foundry. `(character sheet)` reports the live level, attributes, HP, AC, skills with proficiency ranks, Perception, and saving throws where Foundry supplies them.
+
+For uncertain unopposed actions, Circe can request skill or Perception checks using a PF2e simple DC. Set **Roll Handling** under Foundry's Circe GM module settings. The choice is saved per world.
+
+- **Automatic** rolls the requested native statistic immediately.
+- **Confirm** (default) waits for you to approve the roll in a dialog. Cancel closes the request.
+- **Manual** waits for the matching native roll from the bound character sheet on the active GM's client. Use `/circe cancel-check` to cancel. A sheet roll without a DC is graded against Circe's pending DC using the rolled total and natural die. Use Automatic or Confirm when you want Circe to pass action-specific roll options to PF2e.
+
+All four degrees of success are supported, including natural 1 and natural 20 adjustments. Circe narrates the immediate verified consequence and leaves dialogue, decisions, feelings, and follow-up actions to the player. Cancelled or unavailable checks leave the scene unchanged.
+
+Describe the action in ordinary language. Climb uses Athletics and a simple DC based on the described surface. An unspecified wall uses DC 15 as a default adjudication, while a rough stone wall with limited holds uses DC 20. Walking up ordinary stairs needs no roll. When a check cannot proceed, the bridge asks about the specific obstacle or reports which Foundry statistic or client capability is missing. The bridge console records separate decisions for missing statistics, invalid DCs, and unsupported actions.
+
+Visible checks show the skill, die, modifier, total, DC, and degree in chat. Secret check results and matching Manual rolls go to GMs only. Routine actions and OOC questions do not need a skill check. Circe uses player intent to distinguish sincere persuasion, deliberate deception, and threats. Opposed DCs and unsupported mechanics require clarification or manual resolution in Foundry. This checkpoint does not automate combat or a full PF2e action engine.
+
+Circe records resolved checks in the campaign's SQLite database. A new action, target, or scene location can warrant a fresh check. Restating a failed climb against the same obstacle keeps the prior DC. Another Climb attempt spends an action and advances Foundry world time by six seconds in exploration as a Circe table convention. A different approach with suitable gear on the bound sheet can warrant reassessing the DC. Handle encounter action costs, falls and resulting conditions in Foundry. Once the latest public climb's fall has been adjudicated, the active GM can enter `(fall resolved)` to allow a new attempt. For other failed checks with the same action and target, Circe asks what changed and leaves uncertain retry rules to the GM. Secret checks get the same follow-up regardless of degree.
 
 ## Memory retrieval
 

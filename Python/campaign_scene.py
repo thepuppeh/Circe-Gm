@@ -47,7 +47,8 @@ CREATE INDEX IF NOT EXISTS campaign_open_events_current
 
 ARRIVAL = re.compile(
     r"\b(?:you|the party) (?:finally |then |now )?"
-    r"(?:arrive (?:at|in)|enter|reach|step into|find (?:yourself|yourselves) in|return to|make it to)\s+([^.!?;:“”\"]+)",
+    r"(?:arrive (?:at|in)|enter|reach(?!\s+(?:up|down|out|in|over|forward|back|across|towards?)\b)|"
+    r"step into|find (?:yourself|yourselves) in|return to|make it to)\s+([^.!?;:“”\"]+)",
     re.I,
 )
 TRAVEL = re.compile(

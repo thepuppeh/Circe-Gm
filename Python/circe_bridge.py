@@ -18,13 +18,15 @@ from memory_retrieval import budget, fit, setting_int, size
 import circe_art
 from artwork_models import GPU
 from ooc_routing import split_message, suggestion
+from pf2e_checks import CheckHandoffs, MECHANICAL_CLAIM, checked_narration
+from pf2e_retries import check_context
 from pf2e_foundry import PF2eFoundryAdapter
 
 RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.6"
+BRIDGE_VERSION = "10.1.0-dev.7"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path("C:/CirceVault")
@@ -32,6 +34,7 @@ DEFAULT_LEWD = 20
 MEMORY = None
 LORE = None
 ARTWORK = circe_art.AutomaticArtwork()
+CHECKS = CheckHandoffs()
 PDF_CACHE = {}
 PDF_CACHE_TTL = 1800
 
@@ -609,9 +612,16 @@ def gm_turn(data):
     return {**result, "history_player": narrative, "ooc_replies": separate}
 
 
-def gm_segment(data, *, is_ooc):
+def gm_segment(data, *, is_ooc, verified=None):
     text = data["text"].strip()
     campaign = str(data.get("campaign") or "default")[:120]
+    if is_ooc and re.fullmatch(r"\(\s*fall resolved\s*\)", text, re.I):
+        actor = data.get("actor_uuid")
+        resolved = MEMORY is not None and isinstance(actor, str) and MEMORY.check_history.resolve_fall(
+            campaign, actor, MEMORY.scenes.snapshot(campaign))
+        return {"action": "reply", "setting": True, "text":
+                "Fall adjudication recorded. The next Climb attempt still spends a new action." if resolved else
+                "There is no outstanding public fall for the bound character's latest climb here."}
     artwork_defaults = data.get("artwork")
     if is_ooc and re.fullmatch(r"\(\s*render\s+[^\s()]+\s*\)", text, re.I):
         hint = suggestion(text)
@@ -690,9 +700,25 @@ def gm_segment(data, *, is_ooc):
         system_prompt = OOC_PROMPT + "\n" + RULESET.rules_guidance
     else:
         system_prompt = GM_PROMPT + "\n\n" + tone_prompt(get_lewd())
-        mechanical_reply = RULESET.mechanical_reply(text, chat)
-        if mechanical_reply is not None:
-            return mechanical_reply
+        if verified is None:
+            scene = MEMORY.scenes.snapshot(campaign) if MEMORY is not None else None
+            mechanical_reply = RULESET.mechanical_reply(text, chat, data, scene)
+            if mechanical_reply is not None:
+                if mechanical_reply["action"] == "check":
+                    plan = mechanical_reply["check"]
+                    if MEMORY is not None:
+                        context = check_context(data, scene, plan)
+                        blocker, retry = MEMORY.check_history.assess(campaign, data["actor_uuid"], context)
+                        if blocker:
+                            return {"action": "reply", "setting": True, "text": blocker}
+                        if retry:
+                            plan.update(retry)
+                            context["circumstances"]["dc"] = plan["dc"]
+                            plan["reason"] = ("Another Climb attempt spends one action and advances exploration time. "
+                                              "The prior attempt stands.")
+                        data = {**data, "_check_context": context}
+                    return CHECKS.offer(data, plan)
+                return mechanical_reply
     retrieval_started = time.perf_counter()
     character_state = RULESET.character_state(data, text, budget("CIRCE_SHEET_CONTEXT_CHARS", 5200), scene=True)
     system_prompt += RULESET.character_prompt(character_state)
@@ -777,18 +803,22 @@ def gm_segment(data, *, is_ooc):
         system_prompt += (
             "\nRespond to the final player message as a new action. Earlier turns are past events. "
             "Advance from them without repeating their narration. Put spoken introductions directly in the narration."
+            " Do not print dice, modifiers, DCs or mechanical result labels. Foundry displays them separately. "
+            "If a roll is needed and the result is missing, leave the attempt unresolved."
         )
     elif history:
         system_prompt += "\nRecent campaign transcript for factual lookup only:\n" + json.dumps(history, ensure_ascii=False)
     prior = {narration_key(turn["gm"]) for turn in history if isinstance(turn, dict)
              and isinstance(turn.get("gm"), str) and isinstance(turn.get("player"), str)
              and narration_key(turn["player"]) != narration_key(text)} if isinstance(history, list) and not is_ooc else set()
-    if is_ooc:
+    if verified:
+        raw_reply = checked_narration(verified)
+    elif is_ooc:
         raw_reply = chat("qwen3:8b", system_prompt, text, timeout=60, think=False, options=options)
     else:
         raw_reply = chat("circe-rp", system_prompt, text, history=history, timeout=60, options=options)
     reply, evidence = extract_source_markers(raw_reply, published, text)
-    if narration_key(reply) in prior:
+    if not verified and narration_key(reply) in prior:
         print(f"Narration repeated a different turn ({campaign}); retrying without the duplicated replies.", flush=True)
         remaining = [turn for turn in history if not isinstance(turn, dict)
                      or narration_key(str(turn.get("gm", ""))) != narration_key(reply)]
@@ -799,6 +829,9 @@ def gm_segment(data, *, is_ooc):
             raise ValueError("Ollama repeated narration from a different turn")
     if not reply:
         raise ValueError("Empty GM response")
+    if not is_ooc and MECHANICAL_CLAIM.search(reply):
+        return {"action": "reply", "setting": True,
+                "text": "Circe's narration included unverified mechanical detail. The scene was left unchanged."}
     turn_id = None
     scene_metadata = None
     if MEMORY is not None and not is_ooc:
@@ -931,7 +964,18 @@ class TesterHandler(BaseHTTPRequestHandler):
         RULESET.log_payload(data)
         action = data.get("action", self.server.action)
         self.server.active_action = str(action)[:40]
-        if action == "gm":
+        if action == "check-result":
+            try:
+                initial, verified = CHECKS.finish(data)
+                if verified and MEMORY is not None and "_check_context" in initial:
+                    MEMORY.check_history.record(data["check_id"], str(initial.get("campaign") or "default")[:120],
+                                                initial["actor_uuid"], initial["_check_context"], verified)
+                result = gm_segment(initial, is_ooc=False, verified=verified) if verified else {
+                    "action": "reply", "text": "Check cancelled. The scene is unchanged.", "setting": True
+                }
+            except (OSError, ValueError, KeyError) as error:
+                result = {"action": "reply", "setting": True, "text": str(error)}
+        elif action == "gm":
             if not isinstance(data.get("text"), str) or not data["text"].strip():
                 return self.send_error(400)
             try:
@@ -942,7 +986,7 @@ class TesterHandler(BaseHTTPRequestHandler):
                     print(f"Circe: {result['text']}", flush=True)
             except (OSError, ValueError, KeyError) as error:
                 print(f"Ollama could not finish the GM turn: {error}", flush=True)
-                result = {"action": "reply", "text": "The local GM could not finish this turn. Check the bridge window and that Ollama is running."}
+                result = {"action": "reply", "setting": True, "text": "The local GM could not finish this turn. Check the bridge window and that Ollama is running."}
         else:
             result = RULESET.direct_action(action)
             if result is None:

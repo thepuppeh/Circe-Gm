@@ -139,6 +139,15 @@ class SceneHTTPTests(MemoryFixture):
         self.memory = self.open_memory()
         self.assertEqual(self.memory.scenes.snapshot("alpha")["location"], "room 203 on the second floor of the inn")
 
+    def test_reaching_up_for_a_handhold_does_not_create_a_destination(self):
+        with self.memory.connect() as db:
+            self.memory.store_turn(db, "alpha", "I go to the yard.", "You reach the inn yard.", scene_metadata={})
+            previous = self.memory.scenes.active(db, "alpha")
+            self.memory.store_turn(db, "alpha", "I attempt to climb the wall.",
+                                   "You reach up and grasp one of the protruding stones.", scene_metadata={})
+            current = self.memory.scenes.active(db, "alpha")
+        self.assertEqual((current["id"], current["location"]), (previous["id"], previous["location"]))
+
     def test_confirmed_crossing_uses_the_room_revealed_beforehand(self):
         gm = ("You open the door, revealing a cozy guest room. A bed stands against the wall. "
               "You step inside and set your bag down.")

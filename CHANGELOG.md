@@ -4,7 +4,20 @@ Versions identify Circe repository releases. Foundry module and bridge runtime v
 
 ## Unreleased
 
-### v10.1.0-dev.6 checkpoint
+### v10.1.0-dev.7 checkpoint
+
+- Bridge `10.1.0-dev.7`, Foundry module `9.4.0`.
+- Use live Foundry skill and Perception statistics for structured PF2e checks. Require confirmation and a verified native result before narrating the attempted action.
+- Report the die, modifier, total, DC, and four degrees of success. Send secret check mechanics to GMs by whisper.
+- Show live skills, proficiency, Perception, and saves in the character-sheet summary. Keep combat and opposed checks outside Phase 4A.
+- Save Automatic, Confirm, or Manual roll handling per Foundry world. Match native Manual rolls to the pending statistic and bound actor, allow cancellation, and keep secret rolls GM-only.
+- Distinguish sincere persuasion from deliberate deception and intimidation. Narrate verified consequences without supplying player dialogue, decisions, feelings, or follow-up actions.
+- Release the Foundry chat editor before processing a Circe command so a pending check cannot clear a destroyed editor.
+- Persist resolved PF2e checks and enforce repeat-attempt costs, preserved DCs, and fall adjudication for Climb. Scope retry decisions to the campaign, actor, action, and target.
+- Require explicit potion-use intent before changing inventory. Treat polite requests as Diplomacy when a social check is warranted.
+- Resolve natural-language Climb attempts with live Athletics and simple DCs. Normalize legacy Foundry statistic identifiers and distinguish missing statistics, invalid DCs, and unsupported actions in diagnostics.
+
+## v10.1.0-dev.6
 
 - Bridge `10.1.0-dev.6`, Foundry module `9.3.0`.
 - Discover installed ComfyUI checkpoints and LoRAs. Persist per-kind model defaults and per-NPC overrides, with independent model and CLIP strengths and ordered LoRA stacks.

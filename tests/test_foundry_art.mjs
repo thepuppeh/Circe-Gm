@@ -10,12 +10,16 @@ function fixture(enabled=true, saved=new Map()) {
     const messages = [];
     const notifications = [];
     const settings = new Map();
+    let ready;
     const context = vm.createContext({
         game: {world: {id:"test"}, user: {id:"gm"}, users: {activeGM:{id:"gm"}},
             settings: {get: (_module, key) => key === "automaticArtwork" ? enabled :
                 saved.get(key) ?? settings.get(key)?.default,
                 register: (_module, key, value) => settings.set(key, value)}},
-        Hooks: {once: (name, callback) => {if (name === "init") callback();}},
+        Hooks: {once: (name, callback) => {
+            if (name === "init") callback();
+            if (name === "ready") ready = callback;
+        }},
         ui: {notifications: {info: text => notifications.push(text), warn: text => notifications.push(text)}},
         AbortSignal, console, setTimeout: queueMicrotask,
     });
@@ -23,11 +27,80 @@ function fixture(enabled=true, saved=new Map()) {
     context.getActiveActor = () => actor;
     context.testerSnapshot = () => ({actor:"Test", hp:1, maxHp:2, potions:0});
     context.say = async content => { messages.push(content); };
-    return {context, messages, notifications, settings};
+    return {context, messages, notifications, settings, ready};
 }
 
 const response = data => ({ok:true, status:200, json:async () => data});
 const job = "a".repeat(32);
+
+test("Circe releases the editor before gameplay and leaves native chat processing intact", async () => {
+    const {context, ready} = fixture();
+    const queued = [];
+    let release;
+    let posted = 0;
+    class ChatLog {
+        static CHAT_COMMANDS = {};
+        async processMessage(text) { return "native " + text; }
+    }
+    context.game.user.isGM = true;
+    context.game.system = {id:"pf2e"};
+    context.game.modules = new Map();
+    context.foundry = {applications:{sidebar:{tabs:{ChatLog}}}};
+    context.setTimeout = callback => queued.push(callback);
+    context.sayPlayer = async () => { posted++; };
+    context.sendToPython = () => new Promise(resolve => { release = resolve; });
+    ready();
+    const chat = new ChatLog();
+    await chat.processMessage("/circe I climb a wall.");
+    assert.equal(posted, 0);
+    assert.equal(await chat.processMessage("/roll 1d20"), "native /roll 1d20");
+    const gameplay = queued.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(posted, 1);
+    release();
+    await gameplay;
+});
+
+test("manual checks accept one matching native roll and protect secret visibility", async () => {
+    const {context, settings} = fixture();
+    assert.equal(settings.get("rollHandling").scope, "world");
+    assert.equal(settings.get("rollHandling").default, "confirm");
+    const callbacks = new Map();
+    context.Hooks.on = (name, callback) => callbacks.set(name, callback);
+    context.Hooks.off = name => callbacks.delete(name);
+    context.setTimeout = setTimeout;
+    context.clearTimeout = clearTimeout;
+    context.game.users = Object.assign([{id:"gm", isGM:true}, {id:"player", isGM:false}], {activeGM:{id:"gm"}});
+    const actor = {id:"hero", uuid:"Actor.hero", type:"character"};
+    context.getActiveActor = () => actor;
+    const result = context.waitForManualCheck(actor, {statistic:"athletics", dc:15, visibility:"secret"});
+    const before = callbacks.get("preCreateChatMessage");
+    const after = callbacks.get("createChatMessage");
+    const pf2e = {context:{type:"skill-check", origin:{actor:actor.uuid},
+        options:["check:statistic:athletics"], dc:null}};
+    const message = {speaker:{actor:actor.id}, flags:{pf2e}, whisper:[], blind:false,
+        rolls:[{dice:[{faces:20, results:[{result:11}]}], total:15}],
+        updateSource(fields) {Object.assign(this, fields);}};
+    after(message, {}, "player");
+    after({...message, speaker:{actor:"other"}}, {}, "gm");
+    after({...message, flags:{pf2e:{context:{...pf2e.context, dc:{value:20}}}}}, {}, "gm");
+    after({...message, flags:{pf2e:{context:{...pf2e.context, isReroll:true}}}}, {}, "gm");
+    after(message, {}, "gm");
+    assert.equal(callbacks.size, 2);
+    before(message, {}, {}, "gm");
+    assert.equal(message.blind, true);
+    assert.equal(message.whisper.join(","), "gm");
+    after(message, {}, "gm");
+    after(message, {}, "gm");
+    assert.equal((await result).degree, "success");
+    assert.equal(callbacks.size, 0);
+    const cancelled = context.waitForManualCheck(actor, {statistic:"athletics", dc:15, visibility:"public"});
+    callbacks.get("createChatMessage")(message, {}, "gm");
+    assert.equal(callbacks.size, 2, "a private roll must not resolve a public check");
+    vm.runInContext("pendingManualCheck(null)", context);
+    assert.equal(await cancelled, null);
+    assert.equal(callbacks.size, 0);
+});
 
 test("narration releases gameplay before the portrait finishes and announces progress once", async () => {
     const {context, messages, notifications, settings} = fixture();
@@ -124,4 +197,40 @@ test("Foundry displays OOC separately and saves only the RP history", async () =
     assert.match(messages[0], /cross the bridge/);
     assert.match(messages[1], /skill check/);
     assert.deepEqual(JSON.parse(JSON.stringify(updates)), [[{player:"I cross the bridge.", gm:"You cross the bridge."}]]);
+});
+
+test("PF2e checks use the native statistic and degree, then fall back to natural shifts only if needed", async () => {
+    const {context} = fixture();
+    const plan = {statistic:"athletics", dc:15, visibility:"secret"};
+    let options;
+    const roller = {type:"character", getStatistic:() => ({roll:async args => {
+        options = args;
+        return {total:21, degreeOfSuccess:3, dice:[{faces:20,results:[{result:12,active:true}]}]};
+    }})};
+    const result = await context.nativeSkillCheck(roller, plan);
+    assert.equal(options.createMessage,false);
+    assert.equal(options.rollMode,"blindroll");
+    assert.equal(options.dc.value,15);
+    assert.equal(result.modifier,9);
+    assert.equal(result.degree,"critical success");
+    assert.equal(result.source,"native");
+    assert.equal(context.basicCheckDegree(1,16,15),"failure");
+    assert.equal(context.basicCheckDegree(20,20,25),"success");
+    await assert.rejects(() => context.nativeSkillCheck({type:"character"},plan),/no native statistic/);
+});
+
+test("native skill lookup supports an abbreviated Foundry skill collection", async () => {
+    const {context} = fixture();
+    let rollOptions;
+    const skill = {slug:"ath",mod:4,rank:1,roll:async options => {
+        rollOptions = options.extraRollOptions;
+        return {total:18,degreeOfSuccess:2,dice:[{faces:20,results:[{result:14,active:true}]}]};
+    }};
+    const actor = {type:"character",skills:new Map([["ath",skill]])};
+    const found = context.nativeStatistic(actor,"Athletics");
+    assert.equal(found,skill);
+    const result = await context.nativeSkillCheck(actor,{statistic:"athletics",dc:15,visibility:"public",roll_option:"action:climb"});
+    assert.equal(rollOptions[0],"action:climb");
+    assert.equal(result.modifier,4);
+    assert.equal(result.degree,"success");
 });
