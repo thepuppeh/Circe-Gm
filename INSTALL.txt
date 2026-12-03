@@ -102,10 +102,18 @@ machine that also hosts an active campaign.
 Verify a test installation
 
 - Open http://127.0.0.1:38765/health and check the reported bridge version
-  against the source in use. The v10.1.0-dev.7 checkpoint reports bridge
-  10.1.0-dev.7 and uses Foundry module 9.4.0.
+  against the source in use. The v10.1.0-dev.8 checkpoint reports bridge
+  10.1.0-dev.8 and uses Foundry module 9.5.0.
 - In the test world, bind a disposable actor with /circe bind <actor name>.
   Try (character sheet), (my inventory), (memory status), and a narrated turn.
+- Open Configure Ollama models in Circe GM's world settings. Select installed
+  completion models or the role defaults for narration, action planning, and
+  memory extraction. Use Refresh models after changing the local Ollama
+  installation. Save and check (models) without restarting the bridge.
+- In the disposable campaign, try "I climb it. (roll Athletics)" followed
+  by a surface description. Repeat and cancel with (cancel action).
+  To verify a correction, use (correct #TURN | NEW TEXT) on a disposable turn,
+  check scene status and generated notes, then use (undo correction ID).
 - Use a bound PF2e player character to try a mundane action, a risky skill
   action, and a secret Perception check. Verify that only the risky actions
   offer a roll. In Circe GM's world settings, try Automatic, Confirm, and

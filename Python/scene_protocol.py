@@ -29,7 +29,9 @@ that qualifies it. Use a place noun, never an order or direction word alone.
 For focus, use the NPC being directly addressed or addressing the party.
 An unnamed speaker can be a short role copied literally from narration. Close
 only when the current conversation actually ends. Keep for no change. Select
-a short excerpt of narrator prose that proves each change.
+a short excerpt of narrator prose that proves each change. Directions, gestures,
+distant scenery, permission and views of a destination do not establish that the
+party moved. If an obstacle prevents traversal, describe the last confirmed state.
 """
 NONACTUAL = re.compile(r"\b(?:if|would|could|might|intend to|plan to|will|about to|imagine|"
                        r"on (?:your|their) way to|in the distance)\b", re.I)
@@ -39,12 +41,41 @@ APPROACH_ONLY = re.compile(r"\b(?:approach|approaches|head(?:s)? toward(?:s)?|"
                            r"(?:map|chart|diagram) (?:shows?|marks?|depicts?))\b", re.I)
 DEPARTURE = re.compile(r"\b(?:leave|leaves|leaving|left|exits?|depart\w*|"
                        r"(?:walk|step)\w* (?:out|away)|set(?:s)? (?:off|out))\b", re.I)
-COMPLETED_ARRIVAL = re.compile(r"\b(?:arriv\w*|reach\w*|enter\w*|now (?:stand|are in)|"
-                               r"find (?:yourself|yourselves) (?:in|among|inside))\b", re.I)
+PARTY_DEPARTURE = re.compile(r"\b(?:you|the party)\s+(?:(?:then|finally|successfully)\s+)?"
+                            r"(?:leave(?:s)?|depart(?:s)?|(?:step|walk)(?:s)? (?:out|away)|exit(?:s)?|"
+                            r"head(?:s)? out of|set(?:s)? (?:off|out) from)\b", re.I)
 BLOCK = re.compile(r"\b(?:cannot|can['’]t|unable|blocked|blocks?|prevent\w*|"
                    r"stop\w*|remain\w*|turn\w* back|barred|refused)\b", re.I)
+BLOCKED_TRAVERSAL = re.compile(
+    r"\b(?:interrupt\w+ (?:your|the) (?:walk|journey|travel|route)|"
+    r"block\w* (?:your way|the (?:road|path|route))|forced (?:to stop|back)|turn(?:ed)? back|"
+    r"(?:cannot|can['’]t|fail to|unable to|never) (?:pass|cross|enter|climb|leave|make it|reach)|"
+    r"stop(?:ped)? (?:short|before reaching)|(?:still|remain) (?:in|inside)|"
+    r"(?:(?:you|the party) (?:but )?|but )(?:fall|slip|slid)\w* (?:back|down)|"
+    r"(?:you|the party) (?:stay|remain|wait)\w* (?:outside|at the foot|on this side)|"
+    r"(?:shuts?|slams?|closes?|collapses?)\b[^.!?;]{0,60}\bbefore (?:you|the party) "
+    r"(?:cross|pass|enter|reach))\b", re.I)
 PARTY = re.compile(r"\b(?:you|your|the party)\b", re.I)
-THIRD_PARTY_ARRIVAL = re.compile(r"\b(?:arriv\w*|reach\w*|enter\w*)\b", re.I)
+PLAYER_MOVED = re.compile(
+    r"\b(?:you|the party)\s+(?:(?:then|finally|successfully|now)\s+)?"
+    r"(?:arrive\w*|reach(?:es)?(?!\s+(?:up|down|out|over|forward|back|towards?)\b)|"
+    r"enter\w*|emerge\w*|return\w*\s+to|make it\s+to|cross\w*\s+(?!(?:your|their)\s+arms\b)|"
+    r"find (?:yourself|yourselves)|"
+    r"climb\w*\s+[^.!?;]{1,60}\b(?:stairs|steps|ladder)\s+to|"
+    r"(?:[^.!?;]{1,65}\band\s+)?(?:step|walk|climb|move)\w*\s+(?:out\s+)?(?:into|onto|inside|through|past))\b|"
+    r"\b(?:leads?|escorts?|guides?)\s+(?:you|the party)\s+into\b", re.I)
+PLAYER_PRESENT = re.compile(
+    r"\b(?:(?:around|round) you|(?:beneath|under) your (?:feet|boots)|over your head|through your boots|"
+    r"where you stand|your (?:voice echoes|skiff rocks against)|(?:shines|gleams) under your lantern|"
+    r"(?:streets?|lanes?)\b[^.!?]{0,100}\bopen into)\b|"
+    r"^(?:under|within|inside)\b[^.!?]{0,100},\s+the (?:air|light|floor|walls)\b|"
+    r"^from\b[^.!?]{0,100},[^.!?]{0,100}\bfills your view\b", re.I)
+DIRECTIONS = re.compile(
+    r"\b(?:points?|gestures?|nods?|motions?|signals?|indicates?|directs?)\b[^.!?;]*"
+    r"\b(?:towards?|to|at|along|down|up|in the direction of)\b|"
+    r"\b(?:leading|leads?)\s+(?:towards?|into|to)\b|"
+    r"\b(?:lets?|allows?|permits?|invites?|tells?|asks?|expects?)\s+(?:you|the party)\s+(?:to\s+)?"
+    r"(?:enter|leave|step|go|pass|continue|cross)\b", re.I)
 CONTACT = re.compile(r"\b(?:say\w*|speak\w*|ask\w*|talk\w*|address\w*|greet\w*|answer\w*|"
                      r"repl\w*|call\w*|inquir\w*)\b", re.I)
 CLOSE = re.compile(r"\b(?:goodbye|farewell|conversat\w* ends?|"
@@ -76,6 +107,13 @@ def checked_quote(gm, value):
     if any(pattern.search(span[1]) for pattern in (ASSUMPTION, PAST, RUMOUR, NONACTUAL)):
         return None
     return span[0], span[1], offset
+
+
+def arrival_evidence(sentence):
+    """Require completed party movement or a directly experienced setting."""
+    return bool(not any(pattern.search(sentence) for pattern in
+                        (REPORTED, NEGATED, APPROACH_ONLY, BLOCK, BLOCKED_TRAVERSAL, DIRECTIONS))
+                and (PLAYER_MOVED.search(sentence) or PLAYER_PRESENT.search(sentence)))
 
 
 def direct_introduction(gm, value, speaker):
@@ -122,18 +160,17 @@ def validate_scene(gm, metadata):
         quote, sentence, offset = proof
         if not REPORTED.search(sentence):
             if (kind == "arrival" and location_label(target)
-                    and contains(quote, label_key(target)) and not NEGATED.search(sentence)
-                    and not APPROACH_ONLY.search(sentence) and not BLOCK.search(sentence)
-                    and (not THIRD_PARTY_ARRIVAL.search(quote) or PARTY.search(quote))
+                    and contains(quote, label_key(target)) and arrival_evidence(sentence)
                     and not re.match(r"^(?:before|towards?|you|the party)\b", target.strip(), re.I)
-                    and (not DEPARTURE.search(quote) or COMPLETED_ARRIVAL.search(quote))):
+                    and (not DEPARTURE.search(quote) or PLAYER_MOVED.search(quote))):
                 accepted.update(movement=kind, destination=grounded_label(target, quote), movement_evidence=quote, offset=offset)
-            elif (kind == "departure" and PARTY.search(sentence) and DEPARTURE.search(quote)
+            elif (kind == "departure" and PARTY_DEPARTURE.search(quote)
+                  and not DIRECTIONS.search(sentence)
                   and not NEGATED.search(sentence)
                   and not re.search(r"\b(?:before|until|unless|without)\s+(?:you|the party)\s+"
                                     r"(?:leave|depart|exit|step out|walk out)\b", sentence, re.I)):
                 accepted.update(movement=kind, destination="", movement_evidence=quote, offset=offset)
-            elif kind == "blocked" and BLOCK.search(sentence):
+            elif kind == "blocked" and (BLOCK.search(sentence) or BLOCKED_TRAVERSAL.search(sentence)):
                 accepted.update(movement=kind, destination="", movement_evidence=quote, offset=offset)
     conversation = metadata.get("conversation")
     speaker = metadata.get("speaker")
@@ -259,9 +296,7 @@ def corroborate_scene(gm, accepted):
         for match in ON_FOOT.finditer(narration):
             proof = checked_quote(gm, match[1].rstrip())
             target = location_phrase(match[2])
-            if proof and target and not any(
-                pattern.search(proof[1]) for pattern in (REPORTED, NEGATED)
-            ):
+            if proof and target and arrival_evidence(proof[1]):
                 recovered.update(movement="arrival", destination=target, movement_evidence=proof[0], offset=match.start(1))
     if "conversation" in accepted:
         return recovered

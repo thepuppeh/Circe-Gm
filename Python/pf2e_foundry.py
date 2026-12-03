@@ -1,6 +1,9 @@
 """Pathfinder 2e mechanics at the existing Foundry bridge boundary."""
 import json
 import re
+from ai_models import DEFAULT_MODELS
+from conversation import attempted_clause
+from scene_protocol import SPEECH
 from memory_retrieval import event_terms, size
 from pf2e_checks import (BARE_RETRY, MECHANICAL_CLAIM, SIMPLE_DCS, SOCIAL_APPROACHES, check_statistics,
                          climb_plan, simple_dc, social_intent, statistic_slug)
@@ -14,6 +17,71 @@ STATUS_QUERY = re.compile(
     r"\s*(?:how (?:many (?:minor )?(?:healing )?potions|much (?:hp|health)) do I have(?: left)?|"
     r"check my (?:hp|health|(?:healing )?potions)|what(?:'s| is) my (?:hp|health))[.?]?\s*", re.I
 )
+PREREQUISITE_REQUEST = re.compile(
+    r"\bask\s+(?P<npc>[\w'-]+(?:\s+[\w'-]+){0,3}?)\s+to\s+(?:make an exception and\s+)?"
+    r"(?:let (?:me|us) (?:through|in|enter|pass)|grant (?:me |us )?(?:entry|access))\s+"
+    r"without\s+(?:a |an |the |my |our )?(?P<requirement>[\w-]+(?:\s+[\w-]+){0,2})(?=[.!?\n]|$)",
+    re.I,
+)
+
+
+def established_entry_requirement(text, scene):
+    request = PREREQUISITE_REQUEST.search(text)
+    if not request:
+        return False
+    npc, requirement = map(re.escape, request.groups())
+    prohibition = re.compile(
+        rf"(?:^|[.!?]\s+)\s*{npc}\s+(?:cannot|can't|can not|is forbidden to|is not authorized to)\s+"
+        rf"(?:grant (?:entry|access)|let (?:anyone|the party|you) (?:through|in|enter|pass)|"
+        rf"allow (?:entry|access|passage))\s+without\s+(?:a |an |the )?{requirement}\b", re.I)
+    return any(prohibition.search(SPEECH.sub("", turn.get("gm", "")))
+               for turn in (scene or {}).get("history", [])[-2:])
+ROUTINE = re.compile(
+    r"\s*(?:I\s+(?:sit(?: down)?(?: (?:on|in|by|beside|at) (?:a |the )?[\w -]+)?|"
+    r"(?:walk|stroll) (?:over|across the room|to (?:the |a )?(?:table|chair|bar|counter))|"
+    r"(?:say hello|greet [\w -]+)|(?:ask|chat with) [\w -]+ (?:about (?:the weather|their day)|how (?:their|his|her) day went)))[.!]?\s*",
+    re.I,
+)
+PUBLIC_PROCEDURE_QUESTION = re.compile(
+    r"\s*(?:i|we)\s+(?:(?:politely|respectfully)\s+)?ask\s+(?P<npc>[\w' -]+?)\s+"
+    r"(?:where|how)\s+(?:to\s+|(?:i|we|one)\s+(?:can|could|should)\s+|(?:can|do|should)\s+(?:i|we)\s+)"
+    r"(?:get|obtain|apply for|pick up|buy|request)\s+(?:a |an |the |my |our )?"
+    r"(?:permit|license|licence|pass|ticket|paperwork)[.!?]?\s*", re.I,
+)
+
+
+def public_procedure_question(text):
+    return bool(PUBLIC_PROCEDURE_QUESTION.fullmatch(text))
+
+
+def permit_subject(text):
+    question = PUBLIC_PROCEDURE_QUESTION.fullmatch(text)
+    if question and re.search(r"\bpermit\b", text, re.I):
+        return question["npc"]
+    request = PREREQUISITE_REQUEST.search(text)
+    if request and request["requirement"].casefold() == "permit":
+        return request["npc"]
+    return None
+
+
+GM_OWNED_QUESTION = re.compile(
+    r"\b(?:dc|modifier|difficulty(?: class)?|which skill|what skill|"
+    r"rules?|laws?|procedures?|requirements?|regulations?|policy|policies|"
+    r"duties|motivations?|authority|enforce\w*|can (?:this person|they|he|she) grant)\b", re.I)
+PLAYER_OWNED_QUESTION = re.compile(
+    r"\b(?:your (?:goal|intent|approach|method|target|offer|plan|character's words)|"
+    r"you\s+(?:(?:are|would)\s+)?(?:actually\s+)?(?:trying|attempting|opening|climbing|using|choosing|"
+    r"intend|try|attempt|want|plan|choose|say|ask|offer|show|use|approach|target|act|take|grip|do))\b", re.I)
+
+
+def player_question(question, approach=None):
+    if (isinstance(question, str) and len(question) <= 180 and question.strip().endswith("?")
+            and not GM_OWNED_QUESTION.search(question)
+            and PLAYER_OWNED_QUESTION.search(question)):
+        return question
+    if approach in SOCIAL_APPROACHES:
+        return "What reason, evidence, or offer do you give to support your request?"
+    return "What are you trying to accomplish, and how do you approach it?"
 
 class PF2eFoundryAdapter:
     identity = 'You are Circe, an experienced Pathfinder Second Edition Gamemaster.'
@@ -167,46 +235,123 @@ Hypothetical questions are not actual actions or changes to state.
             return {"action": "drink"}
         if STATUS_QUERY.fullmatch(text):
             return {"action": "status"}
+        relevant_scene = " ".join(turn.get("gm", "") for turn in (scene or {}).get("history", [])[-2:])
+        disclosure_resisted = re.search(
+            r"\b(?:refus\w* to (?:tell|disclose|reveal)|cannot (?:tell|disclose|reveal)|"
+            r"forbidden to (?:tell|disclose|reveal)|(?:permit|office|location) (?:is|remains) (?:secret|confidential))\b",
+            relevant_scene, re.I)
+        if (ROUTINE.fullmatch(text) or (public_procedure_question(text) and not disclosure_resisted)) and not re.search(
+            r"\b(?:and|but|then|while|if|threaten|bribe|force|secret|forged|fake)\b", text, re.I
+        ):
+            return None
         if BARE_RETRY.fullmatch(text):
             return {"action": "reply", "setting": True,
                     "text": "What are you attempting again, and how are you approaching it?"}
         data = data or {}
         statistics = check_statistics(data)
-        approach = social_intent(text)
-        schema = {"type": "object", "properties": {"action": {
+        attempt = text if data.get("_pending_question") else attempted_clause(text)
+        approach = social_intent(attempt)
+        properties = {"action": {
             "type": "string", "enum": ["reply", "check", "clarify"]},
             "statistic": {"type": "string"}, "difficulty": {"type": "string", "enum": list(SIMPLE_DCS)},
             "visibility": {"type": "string", "enum": ["public", "secret"]},
-            "reason": {"type": "string", "maxLength": 180}, "dc": {"type": "integer"},
+            "reason": {"type": "string", "maxLength": 180},
             "target": {"type": "string", "maxLength": 120},
             "approach": {"type": "string", "maxLength": 120},
+            "evidence": {"type": "string", "maxLength": 200},
             "question": {"type": "string", "maxLength": 180},
-            "blocker": {"type": "string", "enum": ["missing_context", "opposed", "unsupported"]}},
-            "required": ["action"]}
-        plan = climb_plan(text)
+            "blocker": {"type": "string", "enum": ["missing_context", "opposed", "unsupported", "authority"]}}
+        plan = climb_plan(attempt, scene)
         planner = "climb" if plan else "ollama"
+        if plan and plan["action"] == "unrelated":
+            return {"action":"reply","setting":True,"_unrelated":True,
+                    "text":data.get("_pending_question", "What obstacle are you trying to climb?")}
         if plan is None:
+            question = player_question(data["_pending_question"], approach) if data.get("_pending_question") else None
+            if question:
+                properties["clarification"] = {
+                    "type":"string", "enum":["resolved", "insufficient", "unrelated"]}
+            common = ("action", "clarification") if question else ("action",)
+            branches = []
+            for kind, fields, required in (
+                ("check", ("statistic", "difficulty", "visibility", "target", "approach", "reason"),
+                 ("statistic", "difficulty", "visibility")),
+                ("clarify", ("question", "blocker", "evidence"), ("blocker",)),
+                ("reply", ("evidence",), ()),
+            ):
+                branch = {key: properties[key] for key in (*common, *fields)}
+                branch["action"] = {"type":"string", "enum":[kind]}
+                if kind == "check":
+                    choices = sorted(set(statistics) | ({approach} if approach else set()))
+                    branch["statistic"] = ({"type":"string", "enum":choices} if choices else {"type":"string","minLength":1})
+                branches.append({"type":"object","properties":branch,"required":[*common,*required],
+                                 "additionalProperties":False})
             decision = chat(
-                "qwen3:8b",
-                "Classify the latest player action. Default to reply for routine actions, dialogue and hypotheticals. "
+                data.get("_planner", DEFAULT_MODELS["planner"]),
+                "Classify the latest player action. Default to reply for routine sitting, ordinary movement, casual "
+                "conversation and hypotheticals. When an utterance has several parts, isolate the action actually "
+                "attempted and leave its other questions and asides for narration. Jokes, flirting, sarcasm, "
+                "rhetorical questions and speculation alone do not constitute an attempt. A social check requires "
+                "a concrete attempt to change someone's mind or behavior with an uncertain result. Distinguish a physical "
+                "approach from a verbal one. Asking for public information, directions, or the normal process "
+                "for obtaining permission is ordinary conversation. Consider a check only when the established "
+                "scene supplies meaningful resistance or the player tries to obtain a concession. "
+                "A quoted reply or follow-up can address the current speaker without naming them. "
+                "Use the supplied conversation partner and subject to interpret references. "
+                "Treat clarification answers as context for the original action. "
+                "When a pending question is supplied, mark clarification resolved only if the answer addresses "
+                "the question and gives enough information to adjudicate the original action. "
+                "If the answer makes the original action routine, quote the exact detail that removes the obstacle "
+                "in evidence. An unsupported assertion of success never resolves an obstacle. "
                 "Use check for a concrete unopposed action with meaningful uncertainty. The player supplies intent, "
-                "not mechanics. Choose a statistic from the list, a simple difficulty tier, visibility and reason. "
+                "not mechanics. A check must specify the statistic, a supported simple difficulty tier, and visibility. "
+                "If no tier can be justified, clarify the obstacle, authority or approach instead of selecting check. "
                 "Use secret for checks whose outcomes should stay hidden. Never use a player-claimed roll. "
                 "For a check, include target (the concrete subject of the action) and approach (method used), "
                 "using short exact spans from the latest player action when available. "
                 "Use Diplomacy for sincere persuasion, Deception for a deliberate lie or bluff, "
                 "and Intimidation for deliberate threats or coercion. Do not infer lies or threats. "
+                "Consider the present NPC's established personality, attitude, motives, loyalties, prejudices, "
+                "duties and personal boundaries. Repetition alone does not change a refusal. If established limits "
+                "rule out what the player asks, use clarify with blocker authority and quote an exact excerpt "
+                "from their grounded facts or recent GM narration in evidence. A roll cannot grant authority. "
                 "Respect explicit_social_approach when supplied. "
                 "If the situation genuinely lacks essential information, use clarify with blocker missing_context "
-                "and one specific question about the target or approach. Never ask the player to name a skill, "
-                "modifier or DC. Attacks and opposed mechanics use clarify with blocker unsupported or opposed.",
+                "and one specific question about the player's chosen target, goal, words or method. Never ask the "
+                "player to supply world procedures, what an NPC enforces, their authority or motives, DCs, or modifiers. "
+                "The GM owns those details. Consider the established world facts in the payload. "
+                "Attacks and opposed mechanics use clarify with blocker unsupported or opposed.",
                 json.dumps({"player_action": text, "available_statistics": statistics,
+                            "attempted_clause": attempt if attempt != text else None,
                             "explicit_social_approach": approach,
+                            "pending_question": question,
+                            "latest_answer": data.get("_pending_answer"),
+                            "present_npcs": data.get("_npc_social", []),
+                            "conversation": data.get("_conversation"),
+                            "world_procedure": data.get("_world_procedure"),
                             "recent_scene": (scene or {}).get("history", [])[-2:]}, ensure_ascii=False),
-                timeout=60, think=False, format=schema,
-                options={"temperature": 0, "num_predict": 200}
+                timeout=60, think=False, format={"anyOf":branches},
+                options={"temperature": 0, "num_predict": 320}
             )
-            plan = json.loads(decision)
+            try:
+                plan = json.loads(decision)
+            except json.JSONDecodeError:
+                plan = None
+            if not isinstance(plan, dict) or plan.get("action") not in {"check", "clarify", "reply", "drink", "status"}:
+                print("PF2e check: planner_invalid_output", flush=True)
+                return {"action":"reply","setting":True,
+                        "text":"Circe's action planner returned an unreadable decision. No roll was made."}
+            if question and plan.get("clarification") == "unrelated":
+                return {"action": "reply", "setting": True, "_unrelated": True, "text": question}
+            if question and plan.get("clarification") != "resolved" and plan.get("action") != "clarify":
+                return {"action": "reply", "setting": True, "_clarification": True, "text": question}
+            if question and plan.get("action") == "reply":
+                evidence = plan.get("evidence")
+                answer = data.get("_pending_answer", "")
+                if (not isinstance(evidence, str) or len(evidence.strip()) < 4
+                        or evidence.strip().casefold() not in answer.casefold()
+                        or re.search(r"\b(?:locked|barred|blocked|broken|sheer|dangerous|guarded|jammed)\b", answer, re.I)):
+                    return {"action":"reply","setting":True,"_clarification":True,"text":question}
         action = plan["action"]
         details = {"actor": data.get("actor"), "planner": planner, "available": statistics,
                    "statistic": plan.get("statistic"), "difficulty": plan.get("difficulty"), "dc": plan.get("dc"),
@@ -216,23 +361,39 @@ Hypothetical questions are not actual actions or changes to state.
             print("PF2e check:", json.dumps({**details, "decision": code}), flush=True)
             return {"action": "reply", "setting": True, "text": message}
 
+        if approach == "diplomacy" and established_entry_requirement(text, scene):
+            return {**explain("social_authority",
+                "The established restriction still applies. What alternative would you propose?"), "_resolved": True}
         if action in ("drink", "status"):
             print(f"PF2e ignored unsupported classifier action: {action}", flush=True)
             return None
         if action == "clarify":
             blocker = plan.get("blocker")
+            if blocker == "authority":
+                evidence = plan.get("evidence", "")
+                sources = [turn.get("gm", "") for turn in (scene or {}).get("history", [])[-2:]]
+                sources.extend(value for npc in data.get("_npc_social", [])
+                               for value in npc.get("grounding", {}).values())
+                sources.extend(data.get("_world_procedure") or [])
+                if isinstance(evidence, str) and 8 <= len(evidence.strip()) <= 200 and any(
+                    evidence.strip().casefold() in source.casefold() for source in sources
+                ):
+                    return {**explain("social_authority",
+                        "The established restriction still applies. What alternative would you propose?"), "_resolved": True}
             if blocker in ("unsupported", "opposed"):
                 return explain("unsupported_action",
                     "This action needs an opposed check or another mechanic outside Phase 4A. "
                     "Which target are you acting against, and what outcome are you trying to achieve in Foundry?")
-            question = plan.get("question")
-            if (not isinstance(question, str) or not question.strip().endswith("?") or len(question) > 180
-                    or re.search(r"\b(?:dc|modifier|which skill|what skill|difficulty class)\b", question, re.I)):
-                question = "What are you trying to accomplish, and what obstacle or target are you acting on?"
-            return explain("clarification_required", question)
+            prompt_question = plan.get("question")
+            if (approach in SOCIAL_APPROACHES and PREREQUISITE_REQUEST.search(text)
+                    and isinstance(prompt_question, str)
+                    and re.search(r"\b(?:goal|trying to accomplish|objective)\b", prompt_question, re.I)):
+                prompt_question = None
+            question = player_question(prompt_question, approach)
+            return {**explain("clarification_required", question), "_clarification": True}
         if action == "check":
             statistic = statistic_slug(plan.get("statistic"))
-            if statistic in SOCIAL_APPROACHES and approach:
+            if approach and (not statistic or statistic in SOCIAL_APPROACHES):
                 statistic = approach
             elif statistic in ("deception", "intimidation"):
                 return explain("social_approach_unconfirmed",
@@ -243,18 +404,23 @@ Hypothetical questions are not actual actions or changes to state.
             if data.get("skillChecks") is not True or not isinstance(actor_uuid, str) or not actor_uuid.strip():
                 return explain("missing_client_contract",
                     "This action needs a check. Reload the current Circe Foundry module and rebind the player character. No roll was made.")
+            if not statistic:
+                return explain("planner_invalid_statistic",
+                    "Circe's action planner did not identify a usable skill for that attempt. No roll was made.")
             if statistic not in statistics:
                 return explain("missing_statistic",
                     f"Foundry did not supply {statistic or 'the requested skill'} for the bound character. "
                     "Is the intended player character bound in Foundry? No roll was made.")
             if dc is None:
                 if statistic in SOCIAL_APPROACHES:
-                    return explain("invalid_dc",
-                        "What reason or concession are you offering, and can this person grant your request? No roll was made.")
-                return explain("invalid_dc",
-                    "What feature makes the task difficult here, such as poor grip, a moving surface, or an obstruction? No roll was made.")
+                    return {**explain("planner_invalid_dc",
+                        "What reason or concession are you offering? No roll was made."),
+                            "_clarification": True}
+                return {**explain("planner_invalid_dc",
+                    "What feature makes the task difficult here, such as poor grip, a moving surface, or an obstruction? No roll was made."),
+                        "_clarification": True}
             if visibility not in ("public", "secret"):
-                return explain("invalid_visibility", "Should the character know whether the attempt succeeded? No roll was made.")
+                return explain("planner_invalid_visibility", "Circe's action planner did not specify roll visibility. No roll was made.")
             reason = plan.get("reason")
             print("PF2e check:", json.dumps({**details, "decision": "offered", "resolved_statistic": statistic, "resolved_dc": dc}), flush=True)
             check = {"statistic": statistic, "dc": dc, "visibility": visibility,

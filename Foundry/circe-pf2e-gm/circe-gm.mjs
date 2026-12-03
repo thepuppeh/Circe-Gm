@@ -1,10 +1,16 @@
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.4.0";
+const MODULE_VERSION = "9.5.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
 const POTION_NAME = "Healing Potion (Minor)";
 let busy = false;
+const AI_MODEL_SETTINGS = {
+    narration: {name:"Narration model", default:"circe-rp"},
+    planner: {name:"Action planning model", default:"qwen3:8b"},
+    memory: {name:"Memory extraction model", default:"qwen3:8b"},
+};
+const MODEL_STATUS = /^\(\s*(?:models|model status)\s*\)$/i;
 const ARTWORK_SETTINGS = {
     coverage: {name:"Artwork clothing coverage", default:"modest",
         choices:{modest:"Modest", standard:"Standard", "artistic adult nudity":"Artistic adult nudity"}},
@@ -35,6 +41,12 @@ Hooks.once("init", () => {
         name: "Roll Handling", scope: "world", config: true, type: String, default: "confirm",
         choices: {automatic: "Automatic", confirm: "Confirm", manual: "Manual"},
     });
+    for (const [role, setting] of Object.entries(AI_MODEL_SETTINGS)) {
+        game.settings.register(MODULE_ID, "model_" + role, {
+            ...setting, scope:"world", config:false, type:String,
+        });
+    }
+    if (game.settings.registerMenu) registerModelMenu();
     game.settings.register(MODULE_ID,"pdfEvidence",{name:"Show PDF evidence",scope:"world",config:true,type:Boolean,default:true});
     game.settings.register(MODULE_ID,"automaticArtwork",{
         name:"Automatic artwork", hint:"Generate a portrait at a first meaningful encounter. Manual renders stay available.",
@@ -47,6 +59,131 @@ Hooks.once("init", () => {
         });
     }
 });
+
+async function requestModelSettings(action, fields = {}) {
+    const response = await fetch("http://127.0.0.1:38765/tester", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action,...fields}), signal:AbortSignal.timeout(30000),
+    });
+    if (!response.ok) throw new Error("The Circe bridge could not load Ollama models.");
+    const result = await response.json();
+    if (result.error) throw new Error(result.error);
+    return result;
+}
+
+function modelSettings() {
+    return Object.fromEntries(Object.keys(AI_MODEL_SETTINGS).map(role =>
+        [role, game.settings.get(MODULE_ID, "model_" + role)]));
+}
+
+function fillModelChoices(select, catalog, role, saved) {
+    const normalize = name => {
+        const value = String(name ?? "").trim().toLowerCase();
+        return value.split("/").at(-1).includes(":") ? value : value + ":latest";
+    };
+    const defaultName = catalog.defaults[role];
+    const defaultInstalled = catalog.compatible.some(name => normalize(name) === normalize(defaultName));
+    select.replaceChildren(new Option("Default (" + defaultName + (defaultInstalled ? ")" : ", unavailable)"), ""));
+    const available = catalog.compatible.find(name => normalize(name) === normalize(saved));
+    for (const name of catalog.compatible) select.add(new Option(name, name));
+    if (saved && !available && normalize(saved) !== normalize(defaultName)) {
+        const unavailable = new Option(saved + " (unavailable)", saved);
+        unavailable.disabled = true;
+        select.add(unavailable);
+        select.value = saved;
+    } else {
+        select.value = normalize(saved) === normalize(defaultName) ? "" : available ?? "";
+    }
+}
+
+function registerModelMenu() {
+    class ModelSettingsDialog extends foundry.applications.api.DialogV2 {
+        constructor() {
+            super({
+                window:{title:"Circe Ollama Models"},
+                form:{closeOnSubmit:false},
+                buttons:[
+                    {action:"save", label:"Save", default:true, disabled:true,
+                        callback:(_event, _button, dialog) => dialog.saveModels()},
+                    {action:"cancel", label:"Cancel", callback:(_event, _button, dialog) => dialog.close()},
+                ],
+            });
+        }
+
+        async _renderHTML(context, options) {
+            const form = await super._renderHTML(context, options);
+            const content = document.createElement("section");
+            content.className = "standard-form";
+            content.innerHTML = Object.entries(AI_MODEL_SETTINGS).map(([role, setting]) =>
+                '<div class="form-group"><label for="circe-model-' + role + '">' + setting.name +
+                '</label><select name="' + role + '" id="circe-model-' + role + '" disabled></select></div>'
+            ).join("") + '<button type="button" class="circe-refresh-models">Refresh models</button><p role="status"></p>';
+            form.prepend(content);
+            const refresh = content.querySelector(".circe-refresh-models");
+            refresh.addEventListener("click", () => void this.refreshModels(form, true));
+            content.addEventListener("change", () => this.updateSave(form));
+            void this.refreshModels(form, false);
+            return form;
+        }
+
+        updateSave(form) {
+            form.querySelector('[data-action="save"]').disabled =
+                [...form.querySelectorAll("select")].some(select => select.disabled || select.selectedOptions[0]?.disabled);
+        }
+
+        async refreshModels(form, refresh) {
+            const selects = [...form.querySelectorAll("select")];
+            const previous = modelSettings();
+            if (refresh) for (const select of selects) {
+                if (select.options.length) previous[select.name] = select.value;
+            }
+            const button = form.querySelector(".circe-refresh-models");
+            const status = form.querySelector('[role="status"]');
+            button.disabled = true;
+            selects.forEach(select => { select.disabled = true; });
+            this.updateSave(form);
+            status.textContent = "Reading installed Ollama models…";
+            try {
+                const catalog = await requestModelSettings("model-catalog", {refresh});
+                for (const select of selects) {
+                    fillModelChoices(select, catalog, select.name, previous[select.name]);
+                    select.disabled = false;
+                }
+                const hasMissing = selects.some(select => select.selectedOptions[0]?.disabled);
+                status.textContent = hasMissing ? "Choose a replacement for any unavailable model. Gameplay uses the role default."
+                    : catalog.compatible.length ? "Choose an installed model or use a role default." : "Ollama reports no installed text models.";
+            } catch (error) {
+                status.textContent = "Could not read models. Verify the Circe bridge and Ollama are running, then refresh. " + error.message;
+            } finally {
+                button.disabled = false;
+                this.updateSave(form);
+            }
+        }
+
+        async saveModels() {
+            const form = this.element.querySelector("form");
+            const controls = [...form.querySelectorAll("select, .circe-refresh-models")];
+            const choices = Object.fromEntries([...form.querySelectorAll("select")].map(select => [select.name, select.value]));
+            controls.forEach(control => { control.disabled = true; });
+            try {
+                const result = await requestModelSettings("model-validate", {models:choices});
+                for (const [role, value] of Object.entries(result.models)) {
+                    await game.settings.set(MODULE_ID, "model_" + role, value);
+                }
+                await this.close();
+            } catch (error) {
+                form.querySelector('[role="status"]').textContent = error.message;
+            } finally {
+                controls.forEach(control => { control.disabled = false; });
+            }
+        }
+    }
+    game.settings.registerMenu(MODULE_ID, "ollamaModels", {
+        name:"Ollama models", label:"Configure Ollama models", icon:"fas fa-brain",
+        hint:"Choose the narration, action planning, and memory extraction models for this world.",
+        type:ModelSettingsDialog, restricted:true,
+    });
+}
 
 Hooks.once("ready", () => {
     if (game.system.id !== "pf2e" || !game.user.isGM) return;
@@ -83,6 +220,10 @@ Hooks.once("ready", () => {
             }
             if (!text || !game.settings.get(MODULE_ID,"directChat") || game.users.activeGM?.id !== game.user.id) {
                 return originalProcessMessage.call(this,message,...args);
+            }
+            if (MODEL_STATUS.test(text)) {
+                queueCirceChat(() => sendToPython("model-status"));
+                return;
             }
             queueCirceChat(() => runCommand(async () => {
                 await sayPlayer(text);
@@ -143,6 +284,10 @@ Hooks.once("ready", () => {
     CHAT_COMMANDS[MODULE_ID + "-gm"] = {
         rgx: /^\/circe\s+([\s\S]+)$/i,
         async fn(_command, match) {
+            if (MODEL_STATUS.test(match[1].trim())) {
+                await sendToPython("model-status");
+                return false;
+            }
             await runCommand(async () => {
                 const text = match[1].trim();
                 if (!text) return;
@@ -621,23 +766,24 @@ async function watchPortrait(url, campaign, snapshot, jobId, actor, manual=false
 }
 
 async function sendToPython(action, text) {
-    const actor = getActiveActor();
-    const snapshot = testerSnapshot(actor);
+    const actor = action === "model-status" ? null : getActiveActor();
+    const snapshot = actor ? testerSnapshot(actor) : {};
     const history = action === "gm" ? (actor.getFlag(MODULE_ID, "dialogue") ?? actor.flags?.[LEGACY_MODULE_ID]?.dialogue ?? []) : undefined;
     const url = "http://127.0.0.1:38765/tester";
     const campaign = game.world?.id;
     const autoArtwork = game.settings.get(MODULE_ID, "automaticArtwork");
     const artwork = Object.fromEntries(Object.keys(ARTWORK_SETTINGS).map(key =>
         [key, game.settings.get(MODULE_ID, "artwork_" + key)]));
+    const models = modelSettings();
     let response;
     try {
         response = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...snapshot, campaign, actor_uuid:actor.uuid, skillChecks:actor.type === "character",
+            body: JSON.stringify({ ...snapshot, campaign, actor_uuid:actor?.uuid, skillChecks:actor?.type === "character",
                 inCombat: game.combat?.started === true,
                 clientVersion:MODULE_VERSION, action, text, history,
-                autoArtwork, artwork, artworkAsync:true }),
+                autoArtwork, artwork, artworkAsync:true, models }),
             signal: AbortSignal.timeout(action === "gm" ? (/^\(\s*render\s+/i.test(text ?? "") ? 360000 : 190000) : 5000),
         });
     } catch {
@@ -649,6 +795,10 @@ async function sendToPython(action, text) {
         return;
     }
     let request = await response.json();
+    if (action === "model-status" && typeof request.text === "string") {
+        await say(formatChat(request.text), actor);
+        return;
+    }
     if (action === "gm") {
         if (request.action === "check") {
             const offered = request;

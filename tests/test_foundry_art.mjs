@@ -33,6 +33,44 @@ function fixture(enabled=true, saved=new Map()) {
 const response = data => ({ok:true, status:200, json:async () => data});
 const job = "a".repeat(32);
 
+test("model roles are world settings and status works before binding an actor", async () => {
+    const saved = new Map([["model_narration", "alternate:latest"]]);
+    const {context, settings, messages} = fixture(true, saved);
+    context.getActiveActor = () => { throw new Error("No bound actor"); };
+    for (const role of ["narration", "planner", "memory"]) {
+        assert.equal(settings.get("model_" + role).scope, "world");
+        assert.equal(settings.get("model_" + role).config, false);
+    }
+    context.fetch = async (_url, options) => {
+        const request = JSON.parse(options.body);
+        assert.deepEqual(request.models, {narration:"alternate:latest", planner:"qwen3:8b", memory:"qwen3:8b"});
+        assert.equal(request.action, "model-status");
+        return response({action:"reply", text:"Narration: alternate:latest (idle)", setting:true});
+    };
+    await context.sendToPython("model-status");
+    assert.match(messages[0], /alternate:latest/);
+});
+
+test("model dropdowns preserve installed choices and flag an unavailable preference", () => {
+    const {context} = fixture();
+    context.Option = class {
+        constructor(label, value) { Object.assign(this, {label, value, disabled:false}); }
+    };
+    const select = {
+        replaceChildren(option) { this.options = [option]; },
+        add(option) { this.options.push(option); },
+    };
+    const catalog = {compatible:["circe-rp:latest", "new:latest"], defaults:{narration:"circe-rp"}};
+    context.fillModelChoices(select, catalog, "narration", "new");
+    assert.equal(select.value, "new:latest");
+    assert.equal(select.options.length, 3);
+    context.fillModelChoices(select, catalog, "narration", "removed:latest");
+    assert.equal(select.value, "removed:latest");
+    assert.equal(select.options.at(-1).disabled, true);
+    context.fillModelChoices(select, catalog, "narration", "circe-rp");
+    assert.equal(select.value, "");
+});
+
 test("Circe releases the editor before gameplay and leaves native chat processing intact", async () => {
     const {context, ready} = fixture();
     const queued = [];

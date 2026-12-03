@@ -82,14 +82,14 @@ def check_context(data, scene, plan):
                 target = f"npc:{entity_id}"
                 location = ""
                 break
-        if not target and len((scene or {}).get("conversation", [])) == 1:
+        if target in {"", "him", "her", "them", "you"} and len((scene or {}).get("conversation", [])) == 1:
             target = words(scene["conversation"][0])
             if scene["conversation"][0] in names:
                 target = f"npc:{ids[names.index(scene['conversation'][0])]}"
                 location = ""
     return {"location": location, "action": action, "target": target or "unspecified",
             "approach": approach, "circumstances": {"combat": data.get("inCombat") is True,
-            "equipment": equipment, "dc": plan["dc"], "statistic": statistic}}
+            "equipment": equipment, "dc": plan["dc"], "statistic": statistic, "intent": words(text)}}
 
 
 class CheckHistory:
@@ -108,7 +108,14 @@ class CheckHistory:
                 WHERE campaign=? AND actor=? AND location=? AND action=? AND target=?
                 ORDER BY id DESC LIMIT 1
             """, scope).fetchone()
-        if not previous or (previous["degree"] in ("success", "critical success") and previous["visibility"] != "secret"):
+        if not previous:
+            return None, {}
+        if previous["degree"] in ("success", "critical success") and previous["visibility"] != "secret":
+            prior = json.loads(previous["circumstances"])
+            social = context["circumstances"].get("statistic") in {"diplomacy", "deception", "intimidation"}
+            if social and (context["action"] == "make-an-impression" or
+                           (prior.get("intent") and prior["intent"] == context["circumstances"].get("intent"))):
+                return "That social attempt has already been resolved. What new goal or circumstances would justify another check?", {}
             return None, {}
         if previous["visibility"] == "secret":
             return "Reassess the situation before repeating the same check. What has changed about the target or circumstances?", {}

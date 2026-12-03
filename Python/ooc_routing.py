@@ -10,7 +10,8 @@ COMMANDS = (
     "auto art on", "auto art off", "auto art status", "memory status", "memory route", "memory retry",
     "memory conflicts", "memory backups", "scene status", "scene repair", "pdf status", "pdf search",
     "lore status", "lore search", "character sheet", "character", "inventory", "history", "location", "sheet", "pdf",
-    "recall", "rename npc", "merge npc", "hide npc", "restore npc",
+    "recall", "rename npc", "merge npc", "hide npc", "restore npc", "cancel action", "models",
+    "delete", "correct", "undo correction",
 )
 
 
@@ -21,15 +22,19 @@ def split_message(text):
         return "", [text]
     narrative, ooc = [], []
     start = depth = 0
-    quoted = escaped = False
+    quote_end = ""
+    escaped = False
     for index, character in enumerate(text):
-        if depth and (quoted or character == '"'):
+        if quote_end:
             if escaped:
                 escaped = False
             elif character == "\\":
                 escaped = True
-            elif character == '"':
-                quoted = not quoted
+            elif character == quote_end:
+                quote_end = ""
+            continue
+        if character in ('"', "“", "‘"):
+            quote_end = {'"':'"', "“":"”", "‘":"’"}[character]
             continue
         if character == "(":
             if not depth:
@@ -46,6 +51,24 @@ def split_message(text):
     else:
         narrative.append(text[start:].strip())
     return " ".join(filter(None, narrative)), ooc
+
+
+def parenthesized_answer(part):
+    """Reserve commands and questions for OOC during a clarification."""
+    inner = part[1:-1].strip()
+    explicit = re.fullmatch(r"answer\s+(.+)", inner, re.I)
+    if explicit:
+        return explicit[1]
+    normalized = inner.casefold()
+    if normalized.endswith("?") or re.match(r"(?:what|why|when|who|where|how|can|could|would|should)\b", normalized) or suggestion(part) or any(
+        re.match(re.escape(command) + r"(?:\s|$)", normalized) for command in COMMANDS
+    ) or re.match(r"(?:roll|status|fall resolved|retcon|model status|my inventory|my character|lewd)\b", normalized):
+        return None
+    if re.match(r"(?:a|an|the|it is|it's|there (?:is|are)|with|using|by|yes|no|i (?:mean|use|have)|my)\b", normalized):
+        return inner
+    if re.fullmatch(r"(?:[\w-]+\s+){0,4}(?:wall|surface|rope|handholds|ladder|stairs|key|lock|permit|gate|door)[.!]?", normalized):
+        return inner
+    return None
 
 
 def suggestion(text):

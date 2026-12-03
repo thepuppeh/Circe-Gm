@@ -4,9 +4,17 @@ Circe is a local AI gamemaster prototype for Pathfinder 2e. Foundry VTT supplies
 
 Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure local paths, and check the bridge and Foundry connection. The project is still in development.
 
-## v10.1.0-dev.7
+## v10.1.0-dev.8
 
-This development checkpoint pairs bridge `10.1.0-dev.7` (reported by `/health`) with Foundry module `9.4.0`. It adds Foundry-resolved PF2e skill checks. Back up the campaign database before upgrading and test the bridge and module together in a disposable world. [Setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
+This development checkpoint pairs bridge `10.1.0-dev.8` (reported by `/health`) with Foundry module `9.5.0`. It adds model selection, pending actions, and reversible campaign corrections. Back up the campaign database before upgrading and test the bridge and module together in a disposable world. [Setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
+
+## Ollama models
+
+Open **Configure Ollama models** in the Circe GM world settings. The Narration, Action planning, and Memory extraction dropdowns list installed models with text completion support. Use **Refresh models** after installing or removing a model. Circe validates all choices when saving, and changes take effect on the next request without downloading anything. A removed selection is marked unavailable and gameplay falls back to the role default. The defaults are `circe-rp` for narration and `qwen3:8b` for planning and extraction.
+
+Use `(models)` to inspect installed models and loading status. Completion support alone does not establish that a model reliably follows the action planning or extraction schemas.
+
+The bridge uses the installed Ollama chat template for general models, with explicit roleplay profiles for the Rocinante and FormatC imports covered by the [narration benchmark](NARRATION-BENCHMARK.md). Test custom planner and memory models for structured JSON compatibility before using them in a campaign.
 
 ## Source layout
 
@@ -37,9 +45,26 @@ For uncertain unopposed actions, Circe can request skill or Perception checks us
 
 All four degrees of success are supported, including natural 1 and natural 20 adjustments. Circe narrates the immediate verified consequence and leaves dialogue, decisions, feelings, and follow-up actions to the player. Cancelled or unavailable checks leave the scene unchanged.
 
-Describe the action in ordinary language. Climb uses Athletics and a simple DC based on the described surface. An unspecified wall uses DC 15 as a default adjudication, while a rough stone wall with limited holds uses DC 20. Walking up ordinary stairs needs no roll. When a check cannot proceed, the bridge asks about the specific obstacle or reports which Foundry statistic or client capability is missing. The bridge console records separate decisions for missing statistics, invalid DCs, and unsupported actions.
+Describe the action in ordinary language. Climb uses Athletics and a simple DC based on the described surface. An unspecified wall uses DC 15 as a default adjudication, while a rough stone wall with limited holds uses DC 20. Walking up ordinary stairs and asking for ordinary public information, such as where to obtain a permit, usually need no roll. When a check cannot proceed, the bridge asks about the specific obstacle or reports which Foundry statistic or client capability is missing. The bridge console records separate decisions for missing statistics, invalid DCs, and unsupported actions.
+
+The narrator receives the verified public degree as a binding consequence. NPC dialogue and gestures can express it while preserving established facts and player agency. If the generated prose fails the outcome, agency, or world-state review, Circe retries with a shorter response and falls back to safe wording when needed. Secret outcomes stay out of public narration.
+
+Clarifications ask about your character's goal, approach, or words. The GM supplies world rules, NPC duties, and check mechanics. For permit requests, Circe checks established facts and recent scene narration first. When a known checkpoint has no recorded procedure, Circe records a conservative local procedure in SQLite as a GM fact. This leaves the player's unresolved attempt out of the campaign journal and keeps the NPC's decision separate from the procedure.
 
 Visible checks show the skill, die, modifier, total, DC, and degree in chat. Secret check results and matching Manual rolls go to GMs only. Routine actions and OOC questions do not need a skill check. Circe uses player intent to distinguish sincere persuasion, deliberate deception, and threats. Opposed DCs and unsupported mechanics require clarification or manual resolution in Foundry. This checkpoint does not automate combat or a full PF2e action engine.
+
+Optional inline `(roll)` or `(roll Athletics)` requests go through the same action, retry, and Foundry roll-mode checks. State the attempted action in the same message. A requested skill must match the one Circe adjudicates, and ordinary roleplay does not become a check just because it has a roll marker. If Circe asks a question, answer directly or in parentheses. Use `(answer TEXT)` if a short answer could be mistaken for OOC, or `(cancel action)` to clear the original action and its answers. Commands such as `(scene status)` still work during clarification. Unresolved attempts stay out of the campaign journal. Making an Impression can influence an NPC's inclination toward the actor. Duties, motives, and personal boundaries still constrain what the NPC can offer.
+
+### Campaign corrections
+
+- `(delete TEXT | REASON)` removes one literal occurrence from a saved exchange.
+- `(correct OLD TEXT | NEW TEXT)` replaces one literal occurrence. Multiple matching turns show a preview with turn IDs before any change.
+- `(delete #42 | REASON)` suppresses the entire turn. `(correct #42 | NEW TEXT)` replaces the GM narration. Add text after the ID to edit only that span.
+- `(undo correction 7)` restores correction #7. Undo newer revisions of the same turn first.
+
+Corrections are OOC. SQLite keeps a private audit of the original text, and Circe rebuilds affected scene state and generated Obsidian notes from effective transcripts. The selected turn's extracted facts, summaries, and links are invalidated conservatively. Independent evidence and other turns remain available. Edit separately supported repetitions individually if they are also incorrect. Correction commands do not update hand-written Obsidian notes or rewrite prior backups.
+
+Circe also checks generated narration for literal repeats of corrected multiword passages before recording another turn. This guard catches repeated wording, with or without punctuation. Paraphrases and independently sourced claims may still need review.
 
 Circe records resolved checks in the campaign's SQLite database. A new action, target, or scene location can warrant a fresh check. Restating a failed climb against the same obstacle keeps the prior DC. Another Climb attempt spends an action and advances Foundry world time by six seconds in exploration as a Circe table convention. A different approach with suitable gear on the bound sheet can warrant reassessing the DC. Handle encounter action costs, falls and resulting conditions in Foundry. Once the latest public climb's fall has been adjudicated, the active GM can enter `(fall resolved)` to allow a new attempt. For other failed checks with the same action and target, Circe asks what changed and leaves uncertain retry rules to the GM. Secret checks get the same follow-up regardless of degree.
 
@@ -63,7 +88,11 @@ Recollection groups relevant campaign facts and distinct developments and suppre
 
 For pronouns and references such as “there,” the bridge prefers an explicit name or a uniquely supported recent antecedent. Recorded pronouns or gender can disambiguate NPCs. When several candidates remain plausible, the bridge leaves the reference unresolved. An explicit naming link can consolidate a short name and a full name in the same campaign. Prefix similarity alone is insufficient, and conflicting identity facts block automatic consolidation. The original record is retained in SQLite's merge audit. For a known duplicate lacking naming evidence, use `(merge npc OLD into CANONICAL)` after checking both records.
 
+When a conversation has one confirmed partner, a short follow-up question or quoted reply can address them without repeating their name. Circe carries forward the recent attributed subject and shows it in `(scene status)` when available. Explicitly addressing another present NPC changes the target. A farewell or new scene clears the previous conversation, and coercion or other consequential actions still go through check planning.
+
 History search uses a campaign-scoped SQLite keyword index and can match established profiles as well as event summaries. To enable hybrid search, set `CIRCE_EMBED_MODEL` to a model already installed in local Ollama. The bridge caches event and profile vectors in SQLite by model and refreshes a vector when its source changes. Keyword search continues if embeddings are unavailable. Semantic coverage is bounded to selected profiles and recent, keyword-matched, or previously cached events, so the first lookup in a large campaign may have limited coverage. [Ollama embedding API](https://docs.ollama.com/api/embed)
+
+The [retrieval audit and benchmark](RETRIEVAL-AUDIT.md) covers SQLite indexes, rulebook retrieval, correction safety, and the LanceDB evaluation. Dev.8 continues to use SQLite for authoritative storage and semantic caching.
 
 PDF searches prioritize passage coverage, exact phrases, and nearby query terms. Set `CIRCE_PDF_EXCERPT_WORDS` to control the excerpts in manual PDF replies and reference logs. See [INSTALL.txt](INSTALL.txt) for retrieval settings.
 

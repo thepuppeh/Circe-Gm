@@ -82,7 +82,8 @@ class PF2eFoundryContractTests(unittest.TestCase):
         checks = CheckHandoffs()
         with patch.object(circe_bridge, "MEMORY", None), patch.object(circe_bridge, "LORE", None), \
                 patch.object(circe_bridge, "CHECKS", checks), patch.object(
-                    circe_bridge, "chat", return_value=json.dumps(plan)
+                    circe_bridge, "chat", side_effect=[json.dumps(plan),
+                        "The stubborn lever shifts with a dry scrape.", '{"outcome":true,"agency":true,"world":true}']
                 ) as chat:
             offered = circe_bridge.gm_turn(data)
             self.assertEqual(offered["action"], "check")
@@ -97,8 +98,9 @@ class PF2eFoundryContractTests(unittest.TestCase):
                 checks.finish({**wire, "result": {**result, "total": 19}})
             initial, verified = checks.finish(wire)
             reply = circe_bridge.gm_segment(initial, is_ooc=False, verified=verified)
-            self.assertIn("obstacle gives way", reply["text"])
-            self.assertEqual(chat.call_count, 1)
+            self.assertIn("stubborn lever shifts", reply["text"])
+            self.assertEqual(chat.call_count, 3)
+            self.assertIn("Binding verified athletics outcome: success", chat.call_args_list[1].args[1])
             with self.assertRaises(ValueError):
                 checks.finish(wire)
 
@@ -110,6 +112,56 @@ class PF2eFoundryContractTests(unittest.TestCase):
             (1, 16, 15, "failure"), (1, 26, 15, "success"),
         ):
             self.assertEqual(basic_degree(die, total, dc), expected)
+
+    def test_public_procedure_questions_do_not_request_checks(self):
+        examples = ("I ask Varek where to obtain a permit.",
+                    "I politely ask Varek how I can apply for a permit?",
+                    "I ask Varek where can I get a permit?")
+        with patch.object(circe_bridge, "MEMORY", None), patch.object(circe_bridge, "LORE", None), \
+                patch.object(circe_bridge, "chat", side_effect=[
+                    '"I do not know," Varek says.', '{"outcome":true,"agency":true,"world":true}'] * 3) as chat:
+            for question in examples:
+                reply = circe_bridge.gm_turn({**self.payload,"text":question})
+                self.assertEqual(reply["action"], "reply")
+                self.assertNotIn("setting", reply)
+            retry = circe_bridge.gm_turn({**self.payload,"text":examples[0]+" (roll diplomacy)"})
+            self.assertIn("does not call", retry["text"])
+            self.assertEqual(chat.call_count, len(examples) * 2)
+
+    def test_verified_social_narration_is_checked_and_secret_outcomes_stay_neutral(self):
+        models = {"narration":"circe-rp","planner":"qwen3:8b"}
+        valid = 'Varek folds his arms. "I heard you. My answer is still no."'
+        accepted = '{"outcome":true,"agency":true,"world":true}'
+        rejected = '{"outcome":false,"agency":true,"world":true}'
+        args = (models, "GM rules", "I ask Varek for entry.", [], {})
+        for degree in ("critical failure","failure","success","critical success"):
+            result = {"statistic":"diplomacy","degree":degree,"visibility":"public"}
+            candidate = ('"Fair point. I will listen," Varek says.' if degree.endswith("success") else valid)
+            with self.subTest(degree=degree), patch.object(circe_bridge,"chat",
+                    side_effect=[candidate, rejected, candidate, rejected]) as chat:
+                self.assertEqual(circe_bridge.narrate_guarded(*args, result, []), checked_narration(result))
+                self.assertIn(f"outcome: {degree}.", chat.call_args_list[0].args[1])
+        failed = {"statistic":"diplomacy","degree":"failure","visibility":"public"}
+        with patch.object(circe_bridge,"chat",side_effect=[valid,accepted]):
+            self.assertEqual(circe_bridge.narrate_guarded(*args, failed, []), valid)
+        with patch.object(circe_bridge,"chat",side_effect=[valid, '"Fair point," Varek says.', accepted]):
+            self.assertEqual(circe_bridge.narrate_guarded(*args, {**failed,"degree":"critical success"}, []),
+                             '"Fair point," Varek says.')
+        with patch.object(circe_bridge,"chat",return_value='You agree. "I will go," you say.') as chat:
+            self.assertEqual(circe_bridge.narrate_guarded(*args, failed, []), checked_narration(failed))
+            self.assertEqual(chat.call_count, 2)
+        with patch.object(circe_bridge,"chat",side_effect=[
+                'The other guards watch. "I can let you pass, but it will cost you."', valid, accepted]) as chat:
+            self.assertEqual(circe_bridge.narrate_guarded(*args, failed, []), valid)
+            self.assertEqual(chat.call_count, 3)
+        with patch.object(circe_bridge,"chat",side_effect=["The fire crackles.",accepted]) as chat:
+            secret = {**failed,"visibility":"secret","degree":"critical failure","die":1}
+            self.assertEqual(circe_bridge.narrate_guarded(*args, secret, []), "The fire crackles.")
+            self.assertNotIn("critical failure", str(chat.call_args_list))
+        with patch.object(circe_bridge,"chat",side_effect=[
+                '"Pay the fee at the wooden shack," Varek says.', '"The permit desk is here," Varek says.', accepted]):
+            self.assertEqual(circe_bridge.narrate_guarded(models, "GM rules", "I ask where to obtain a permit.",
+                [{"gm":"The permit desk is here."}], {}, None, []), '"The permit desk is here," Varek says.')
 
     def test_concurrent_handoff_can_resolve_only_once(self):
         checks = CheckHandoffs()
@@ -140,8 +192,9 @@ class PF2eFoundryContractTests(unittest.TestCase):
 
     def test_rejects_an_invented_dice_result(self):
         with patch.object(circe_bridge, "MEMORY", None), patch.object(circe_bridge, "LORE", None), \
-                patch.object(circe_bridge, "chat", side_effect=['{"action":"reply"}', "You rolled a 17."]):
+                patch.object(circe_bridge, "chat", return_value="You rolled a 17.") as chat:
             output = circe_bridge.gm_turn({**self.payload, "text": "I walk to the table."})
+        chat.assert_called_once()
         self.assertTrue(output["setting"])
         self.assertIn("left unchanged", output["text"])
 
@@ -192,7 +245,7 @@ class PF2eFoundryContractTests(unittest.TestCase):
             ({"action":"check","statistic":"acrobatics","difficulty":"trained","visibility":"public"},
              "missing_statistic", "Foundry did not supply acrobatics"),
             ({"action":"check","statistic":"ath","difficulty":"unknown","dc":17,"visibility":"public"},
-             "invalid_dc", "What feature makes the task difficult"),
+             "planner_invalid_dc", "What feature makes the task difficult"),
             ({"action":"clarify","blocker":"opposed"}, "unsupported_action", "Which target"),
         ]
         for plan, code, message in scenarios:

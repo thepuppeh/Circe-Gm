@@ -141,6 +141,66 @@ class RetrievalTests(MemoryFixture):
         self.assertEqual(self.context(query, source="history")["recent_events"], ["Thessa saved the travelers."])
         self.assertEqual(embedder.batches[-1], ["Thessa saved the travelers."])
 
+    def test_correction_during_embedding_cannot_return_old_history(self):
+        vectors = SyntheticEmbeddings()
+        embedder = Mock(side_effect=vectors)
+        embedder.model = vectors.model
+        self.memory = self.open_memory(embedder=embedder)
+        turn = self.turn("I open the gates.", "Thessa liberated the captives.", "Thessa liberated the captives.")
+        self.assertEqual(self.context("rescue", source="history")["recent_events"], ["Thessa liberated the captives."])
+
+        def correct_while_embedding(texts):
+            self.memory.command("alpha", f"(delete #{turn} | Incorrect event.)")
+            return vectors(texts)
+
+        embedder.side_effect = correct_while_embedding
+        self.assertEqual(self.context("rescue prisoners", source="history")["recent_events"], [])
+        with self.memory.connect() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM event_embeddings WHERE turn_id=?", (turn,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM memory_events_fts WHERE rowid=?", (turn,)).fetchone())
+
+    def test_correction_during_profile_search_cannot_return_removed_facts(self):
+        vectors = SyntheticEmbeddings()
+        embedder = Mock()
+        embedder.model = vectors.model
+        self.memory = self.open_memory(embedder=embedder)
+        turn = self.turn("I open the gates.", "Thessa rescued the prisoners.")
+        self.entity("Thessa", description="She rescued the prisoners.")
+
+        def correct_while_embedding(texts):
+            self.memory.command("alpha", f"(delete #{turn} | Incorrect fact.)")
+            return vectors(texts)
+
+        embedder.side_effect = correct_while_embedding
+        self.assertEqual(self.names("rescue prisoners", source="npc"), [])
+        self.assertNotIn("Thessa", str(self.memory.entities("alpha")))
+
+    def test_embedding_failure_after_deletion_cannot_fall_back_to_stale_fts(self):
+        embedder = Mock()
+        embedder.model = "offline"
+        self.memory = self.open_memory(embedder=embedder)
+        turn = self.turn("I open the gates.", "Thessa rescued the prisoners.", "Thessa rescued the prisoners.")
+
+        def fail_after_deletion(_texts):
+            self.memory.command("alpha", f"(delete #{turn} | Incorrect event.)")
+            return None
+
+        embedder.side_effect = fail_after_deletion
+        self.assertEqual(self.context("rescued prisoners", source="history")["recent_events"], [])
+        self.assertTrue(embedder.called)
+
+    def test_scene_open_events_prefer_current_scene_and_exclude_resolved_or_other_campaigns(self):
+        with self.memory.connect() as db:
+            turn = self.memory.store_turn(db, "alpha", "I enter the tower.", "You arrive at the tower.")
+            scene = db.execute("SELECT id FROM campaign_scenes WHERE campaign='alpha'").fetchone()[0]
+            db.execute("INSERT INTO campaign_open_events(campaign,scene_id,topic,source_turn,evidence) VALUES(?,?,?,?,?)",
+                       ("alpha",scene,"current",turn,"proof"))
+            db.executemany("INSERT INTO campaign_open_events(campaign,scene_id,topic,source_turn,evidence,resolved_turn) VALUES(?,?,?,?,?,?)",
+                           [("alpha", scene+1, f"older {idx}", idx, "proof", None) for idx in range(2, 22)]
+                           + [("alpha", scene, "resolved", 50, "proof", 51), ("beta", scene, "foreign", 51, "proof", None)])
+        topics = [row["topic"] for row in self.memory.scenes.snapshot("alpha")["open_events"]]
+        self.assertEqual(topics, ["current"] + [f"older {idx}" for idx in range(21, 6, -1)])
+
     def test_campaign_isolation_in_hybrid_results_and_diagnostics(self):
         embedder = SyntheticEmbeddings()
         self.memory = self.open_memory(embedder=embedder)

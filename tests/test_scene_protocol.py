@@ -120,7 +120,7 @@ class SceneHTTPTests(MemoryFixture):
                 scene_metadata=proposal("arrival", "first", instruction))
             self.assertEqual(self.memory.scenes.active(db, "alpha")["location"], "the Lantern Inn")
             room = "The guest room on the second floor of the Lantern Inn is small and clean."
-            self.memory.store_turn(db, "alpha", "I go in.", instruction + "\n\n" + room,
+            self.memory.store_turn(db, "alpha", "I go in.", instruction + " You step inside.\n\n" + room,
                 scene_metadata=proposal("arrival", "first", instruction))
             self.assertEqual(self.memory.scenes.active(db, "alpha")["location"],
                              "The guest room on the second floor of the Lantern Inn")
@@ -333,6 +333,61 @@ class SceneProtocolTests(MemoryFixture):
                           proposal("arrival", "Original Lodge", "Original Lodge is warm around you."))
                 self.save(campaign, "I leave the lodge.", gm, metadata)
                 self.assertTrue(self.memory.scenes.snapshot(campaign)["in_transit"])
+
+    def test_directions_and_hypotheticals_preserve_location_and_conversation(self):
+        self.entity("Iona")
+        first = self.save("alpha", "I enter the watchtower.", "You enter the watchtower. Iona greets you.")
+        cases = (
+            ("Where does that path lead?", "With that reminder, she nods towards the shadowy path leading into the heart of the forest.", "the heart of the forest"),
+            ("I walk toward the arch.", "Iona gestures toward the courtyard where lanterns flicker.", "the courtyard"),
+            ("I head toward the arch.", "Iona enters the courtyard and motions for you to follow.", "the courtyard"),
+            ("If it were open, I would head to the courtyard.", "You enter the courtyard.", "the courtyard"),
+            ("I plan to walk to the courtyard after lunch.", "You enter the courtyard.", "the courtyard"),
+            ("I ask her for directions to the courtyard.", "You enter the courtyard.", "the courtyard"),
+        )
+        for action, narration, destination in cases:
+            with self.subTest(action=action):
+                turn = self.save("alpha", action, narration, proposal("arrival", destination, narration))
+                self.memory.index(turn, Mock(return_value={"entities": [], "event": "", "private_hook": "",
+                    "scene_updates": [{"kind":"arrival", "subject":destination, "evidence":narration}]}))
+                scene = self.memory.scenes.snapshot("alpha")
+                self.assertEqual((scene["started_turn"], scene["location"], scene["conversation"]),
+                                 (first, "the watchtower", ["Iona"]))
+
+    def test_progress_and_failed_traversal_require_a_later_resolved_arrival(self):
+        self.save("alpha", "I enter the inn.", "You enter the inn.")
+        turn = self.save("alpha", "I try to cross the bridge.",
+                         "You reach the far bank. You slide back down before getting clear.",
+                         proposal("arrival", "the far bank", "You reach the far bank."))
+        with self.memory.connect() as db:
+            outcome = db.execute("SELECT movement FROM campaign_scene_updates WHERE turn_id=?", (turn,)).fetchone()
+        self.assertEqual(outcome["movement"], "blocked")
+        self.assertEqual(self.memory.scenes.snapshot("alpha")["location"], "the inn")
+        self.save("alpha", "I try to cross the bridge.",
+                  "You reach the far bank but slide back into the water.",
+                  proposal("arrival", "the far bank", "You reach the far bank"))
+        self.assertEqual(self.memory.scenes.snapshot("alpha")["location"], "the inn")
+        self.save("alpha", "I walk toward the mill.", "You walk along the river toward the mill.")
+        self.assertTrue(self.memory.scenes.snapshot("alpha")["in_transit"])
+        self.save("alpha", "I keep walking.", "A fallen beam blocks your way before you reach the mill.")
+        self.assertTrue(self.memory.scenes.snapshot("alpha")["in_transit"])
+        self.save("alpha", "I cross the footbridge and go inside.", "You enter the mill.")
+        self.memory = self.open_memory()
+        scene = self.memory.scenes.snapshot("alpha")
+        self.assertEqual((scene["location"], scene["in_transit"]), ("the mill", False))
+
+    def test_failed_movement_check_cannot_be_promoted_by_saved_narration(self):
+        self.save("alpha", "I enter the yard.", "You enter the yard.")
+        narration = "You climb onto the balcony. Iona greets you."
+        rejected = {**proposal("arrival", "the balcony", "You climb onto the balcony.",
+                               conversation="focus", speaker="Iona", contact="Iona greets you."),
+                    "_verified_movement_failure": True}
+        turn = self.save("alpha", "I climb the wall.", narration, rejected)
+        self.memory = self.open_memory()
+        self.assertEqual(self.memory.scenes.snapshot("alpha")["location"], "the yard")
+        with self.memory.connect() as db:
+            self.assertTrue(self.memory.scenes.signal(db, turn)["movement_denied"])
+            self.assertEqual(db.execute("SELECT gm FROM turns WHERE id=?", (turn,)).fetchone()[0], narration)
 
     def test_foreground_state_survives_stale_background_and_consecutive_turns(self):
         campaign = "alpha"

@@ -4,7 +4,26 @@ Versions identify Circe repository releases. Foundry module and bridge runtime v
 
 ## Unreleased
 
-### v10.1.0-dev.7 checkpoint
+### v10.1.0-dev.8 checkpoint
+
+- Bridge `10.1.0-dev.8`, Foundry module `9.5.0`.
+- Discover installed Ollama models and report loading and residency. Select narration, planning, and extraction per Foundry world. Retain the dev.7 defaults.
+- Choose models from refreshable Foundry dropdowns. Validate selections at save time and use role defaults when a saved model is removed.
+- Keep routine roleplay out of skill rolls. Persist clarifications separately and resume or cancel the original action. Validate optional inline roll requests through the existing Foundry check handoff.
+- Track actor-specific NPC inclinations and use established duties, authority, and personality when adjudicating social requests.
+- Add reversible OOC transcript corrections with turn previews, private audit history, and scene, retrieval, and export invalidation.
+- Accept natural clarification answers in or out of parentheses. Preserve the accumulated details, avoid duplicate questions, and keep unresolved obstacles and OOC commands separate.
+- Require complete structured check offers from the action planner. Distinguish invalid planner output from missing live Foundry statistics.
+- Route ordinary permit questions without a skill check. Give the narrator verified outcomes as binding constraints, and use safe fallback text when the generated consequence fails review.
+- Keep clarifications about player intent and approach. Reuse established permit procedures or record a missing local procedure as a canonical GM fact without recording the unresolved action.
+- Carry the active speaker and recent subject into ordinary dialogue. Route grounded follow-up questions and quoted replies directly to narration, and clear the focus on farewell or scene change.
+- Require a player movement attempt and evidence of completed travel before changing location. Keep directions, plans, obstructions, and failed Climb checks from turning into arrivals during play or memory indexing.
+- Ground NPC resistance in established duties and boundaries. Guard against invented player feelings and repetition of corrected narration. Prevent repeated successful impression checks from accumulating extra attitude changes.
+- Benchmark Rocinante 12B and FormatC Qwen3 4B DND on the same seven narration scenarios.
+- Scope cached profile vector reads to the candidate IDs, share a label snapshot per retrieval, and index unresolved events for bounded scene lookups. Revalidate semantic candidates against SQLite after embedding calls. Record before-and-after benchmarks and the LanceDB evaluation.
+- Benchmark LanceDB in isolation at 10,000 and 100,000 exchanges, including stale-candidate validation and index catch-up. Keep production retrieval on SQLite.
+
+## v10.1.0-dev.7
 
 - Bridge `10.1.0-dev.7`, Foundry module `9.4.0`.
 - Use live Foundry skill and Perception statistics for structured PF2e checks. Require confirmation and a verified native result before narrating the attempted action.

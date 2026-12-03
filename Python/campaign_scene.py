@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from location_labels import MAX_LOCATION_LABEL, location_label as clean_location_label, location_phrase
 from memory_evidence import ASSUMPTION, CONTACT, DIALOGUE, NEGATED, PAST, RUMOUR, classify_span, contains, evidence_span, flattened
 from memory_retrieval import setting_int
-from scene_protocol import corroborate_scene, exact_offset, validate_scene
+from scene_protocol import (BLOCKED_TRAVERSAL, DIRECTIONS, PARTY_DEPARTURE, SPEECH, arrival_evidence,
+                            corroborate_scene, exact_offset, validate_scene)
+from conversation import REFERENCE, conversation_topic, dialogue as player_dialogue, parting
 
 
 SCHEMA = """
@@ -43,6 +45,10 @@ CREATE TABLE IF NOT EXISTS campaign_open_events(
     UNIQUE(scene_id,topic,source_turn));
 CREATE INDEX IF NOT EXISTS campaign_open_events_current
     ON campaign_open_events(campaign,scene_id,resolved_turn);
+CREATE INDEX IF NOT EXISTS campaign_open_events_recent
+    ON campaign_open_events(campaign,source_turn DESC,id) WHERE resolved_turn IS NULL;
+CREATE INDEX IF NOT EXISTS campaign_open_events_scene_recent
+    ON campaign_open_events(campaign,scene_id,source_turn DESC,id) WHERE resolved_turn IS NULL;
 """
 
 ARRIVAL = re.compile(
@@ -83,10 +89,15 @@ INTRO_TAG = re.compile(r"^\s*[,]?\s*(?:he|she|they|the [\w -]+?)\s+introduc\w+\s
 PRESENT = re.compile(r"\b(?:is here|are here|accompan\w+|joins? you|stands? (?:here|nearby|beside)|"
                      r"waits? (?:here|nearby|beside|at)|sits? (?:here|nearby|beside)|"
                      r"greets? you|welcomes? you|nods? (?:at|to) you|smiles? at you|waves? (?:at|to) you|approaches? you|steps? forward|"
-                     r"answers?|replies|speaks?|says|asks?|offers?)\b", re.I)
+                     r"answers?|replies|speaks?|says|asks?|offers?|warns?|explains?|adds?|continues?|whispers?|murmurs?|mutters?)\b", re.I)
 DEPARTS = re.compile(r"\b(?:leaves?|departs?|walks? away|heads? out|exits?|disappears?)\b", re.I)
-CONVERSATION = re.compile(r"\b(?:speak\w*|talk\w*|ask\w*|answers?|replies|say\w*|greet\w*|tells?)\b", re.I)
+CONVERSATION = re.compile(r"\b(?:speak\w*|talk\w*|ask\w*|answers?|replies|say\w*|greet\w*|tells?|"
+                          r"warns?|explains?|adds?|continues?|whispers?|murmurs?|mutters?)\b", re.I)
 END_CONVERSATION = re.compile(r"\b(?:end (?:the |our )?conversation|(?:say|bid) farewell|say goodbye)\b", re.I)
+
+
+def conversation_ended(player):
+    return bool(END_CONVERSATION.search(player) or parting(player))
 THIRD_PARTY = re.compile(r"\b(?:about|regarding|mentions?|speaks? of|news of)\s+(?:the\s+)?$", re.I)
 NEEDS = re.compile(r"\b(?:you|the party)\s+(?:still need(?:s)? to|must still|have yet to|has yet to)"
                    r"\s+(?:recover|find|deliver|rescue|return|locate|secure|investigate|open|retrieve|repair)\s+(.+)", re.I)
@@ -97,16 +108,22 @@ RESOLVED = re.compile(r"\b(?:you|the party)\s+(?:finally\s+|successfully\s+|have
 OOC = re.compile(r"^\s*\([\s\S]*\)\s*$")
 CONDITIONAL = re.compile(r"\b(?:if|would|could|might|try to|intend to|plan to)\b", re.I)
 PLAYER_HYPOTHETICAL = re.compile(r"\b(?:if|would|could|might|maybe|imagine|assuming|suppose)\b", re.I)
-LEAVING = re.compile(r"\b(?:you|the party)\s+(?:(?:then|finally|successfully)\s+)?(?:leave(?:s)?|depart(?:s)?|"
-                     r"(?:step|walk)(?:s)? (?:out|away)|exit(?:s)?|head(?:s)? out of|set(?:s)? (?:off|out) from)\b", re.I)
+ON_ROUTE = re.compile(r"\b(?:you|the party)\s+(?:continue\w*\s+(?:walking|riding|rowing|sailing)|"
+                      r"walk\w*|rid(?:e|es|ing)|row\w*|sail\w*|travel\w*)\s+"
+                      r"(?:along|down|up|across)\s+(?:the |a )?(?:[\w'-]+ ){0,4}"
+                      r"(?:road|trail|path|river|channel|passage|route)\b", re.I)
 ARRIVED = re.compile(r"\b(?:arriv\w*|reach\w*|enter\w*|step\w* (?:inside|into|through|past)|"
                      r"find (?:yourself|yourselves) (?:among|amid|inside|in|at)|"
                      r"(?:open|opens) (?:up )?around you|(?:now|finally) (?:at|in|among)|"
                      r"your (?:journey|walk|route) ends)\b", re.I)
-BLOCKED = re.compile(r"\b(?:interrupt\w+ (?:your|the) (?:walk|journey|travel|route)|"
-                     r"block\w* (?:your way|the (?:road|path|route))|forced (?:to stop|back)|turn(?:ed)? back|"
-                     r"cannot reach|can['’]t reach|never reach|stop(?:ped)? (?:short|before reaching)|"
-                     r"(?:still|remain) (?:in|inside))\b", re.I)
+MOVEMENT_ATTEMPT = re.compile(
+    r"(?:\b(?:i|we)\s+|\b(?:and|then)\s+)(?:(?:try|attempt) to\s+)?"
+    r"(?:go|head|walk|step|enter|leave|depart|exit|travel|follow|return|retrac\w*|make (?:for|my way|our way)|"
+    r"cross|climb|row|sail|ride|run|rush|move|press on|advance|continue|keep (?:walking|going|riding|rowing|sailing)|set (?:off|out)|start out|"
+    r"push off|cut through|take (?:the|a|another) (?:shortcut|route|road|path|tunnel)|"
+    r"try\s+[^.!?;]*\b(?:gate|door|bridge|path)|open\s+[^.!?;]*\bdoor|slip out|approach)\b", re.I)
+DEFERRED_MOVEMENT = re.compile(r"\b(?:plan|intend|aim) to\b", re.I)
+INQUIRY = re.compile(r"^\s*(?:i|we)\s+(?:ask|inquire|wonder|look for directions)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -157,6 +174,22 @@ def departure_intent(player):
                 and not (PLAYER_HYPOTHETICAL.search(player) or NEGATED.search(player)))
 
 
+def movement_attempt(player):
+    prose = SPEECH.sub(" ", player)
+    for clause in sentences(prose):
+        attempt = MOVEMENT_ATTEMPT.search(clause)
+        if attempt and not any(pattern.search(clause[:attempt.end()]) for pattern in
+                               (PLAYER_HYPOTHETICAL, NEGATED, DEFERRED_MOVEMENT)):
+            return True
+    return False
+
+
+def movement_allowed(player, opening):
+    return movement_attempt(player) or (opening and not (
+        OOC.fullmatch(player) or PLAYER_HYPOTHETICAL.search(player) or DEFERRED_MOVEMENT.search(player)
+        or INQUIRY.search(player) or player_dialogue(player)))
+
+
 class SceneStore:
     def __init__(self, connect):
         self.connect = connect
@@ -202,7 +235,8 @@ class SceneStore:
 
     def arrival(self, gm, catalog, player=""):
         for match in reversed(list(ARRIVAL.finditer(gm))):
-            if not trusted(gm, match[0]):
+            span = evidence_span(gm, match[0])
+            if not span or not trusted(gm, match[0]) or not arrival_evidence(span[1]):
                 continue
             room = location_phrase(match[1])
             if room:
@@ -243,7 +277,7 @@ class SceneStore:
             before = max(gm.rfind(mark, 0, crossing.start()) for mark in ".!?;\n") + 1
             clause = next(iter(sentences(gm[before:])), "")
             offset = gm.find(clause, before)
-            if not clause or not trusted(gm, clause):
+            if not clause or not trusted(gm, clause) or not arrival_evidence(clause):
                 continue
             numbered = NUMBERED_ROOM.search(gm[before:crossing.start()])
             if numbered:
@@ -260,12 +294,16 @@ class SceneStore:
                     return location_phrase(reveal[1]), gm[start:offset + len(clause)], offset
         return "", "", 0
 
-    def update(self, player, gm, catalog, observations=()):
+    def update(self, player, gm, catalog, observations=(), signal=None, *, opening=False):
         """Interpret evidence into a single movement outcome, retaining intent separately."""
         intent = travel_destination(player)
         if OOC.fullmatch(player):
             return SceneUpdate()
         intent = self.location_label(intent, catalog)
+        if signal and signal.get("movement_denied"):
+            return SceneUpdate(intent, "blocked")
+        if not movement_allowed(player, opening):
+            return SceneUpdate(intent)
         anchor = re.split(r"['’]s\s+", place_key(intent))[-1] if intent else ""
         outcomes = []
         location, offset = self.arrival(gm, catalog, player)
@@ -280,14 +318,18 @@ class SceneStore:
             offset = gm.find(clause)
             local_anchor = False
             if trusted(gm, clause):
-                departure = LEAVING.search(clause)
-                if departure and not re.search(r"\b(?:before|until|unless|without)\s*$", clause[:departure.start()], re.I):
+                departure = PARTY_DEPARTURE.search(clause)
+                if departure and not DIRECTIONS.search(clause) and not re.search(r"\b(?:before|until|unless|without)\s*$", clause[:departure.start()], re.I):
+                    outcomes.append((offset, "departure", "", clause))
+                elif not DIRECTIONS.search(clause) and ON_ROUTE.search(clause) and not BLOCKED_TRAVERSAL.search(clause):
                     outcomes.append((offset, "departure", "", clause))
                 local_anchor = bool(anchor and contains(clause, anchor))
-                if (local_anchor or previous_anchor) and ARRIVED.search(clause) and not LEAVING.search(clause):
+                if ((local_anchor or previous_anchor) and ARRIVED.search(clause) and arrival_evidence(clause)
+                        and not PARTY_DEPARTURE.search(clause)
+                        and not any(row[0] == offset and row[1] == "arrival" for row in outcomes)):
                     outcomes.append((offset, "arrival", intent, clause))
             span = evidence_span(gm, clause)
-            if span and not span[2] and classify_span(span[1], False) == "observed" and BLOCKED.search(clause):
+            if span and not span[2] and classify_span(span[1], False) == "observed" and BLOCKED_TRAVERSAL.search(clause):
                 outcomes.append((offset, "blocked", "", clause))
                 local_anchor = False
             previous_anchor = local_anchor
@@ -296,7 +338,8 @@ class SceneStore:
             if not trusted(gm, proof):
                 continue
             kind, target = item["kind"], item["subject"]
-            if kind == "arrival" and ARRIVED.search(proof) and target and (
+            span = evidence_span(gm, proof)
+            if kind == "arrival" and span and arrival_evidence(span[1]) and target and (
                 contains(proof, place_key(target)) or (
                     intent and place_key(target) in {place_key(intent), anchor}
                     and any(contains(clause, anchor) and trusted(gm, clause) for clause in sentences(gm[:gm.find(proof)]))
@@ -306,15 +349,19 @@ class SceneStore:
                 match = re.search(r"\s+".join(re.escape(word) for word in proof.split()), gm, re.I)
                 if match and target:
                     outcomes.append((match.start(), kind, target, proof))
-            elif kind == "departure" and LEAVING.search(proof):
+            elif kind == "departure" and PARTY_DEPARTURE.search(proof) and span and not DIRECTIONS.search(span[1]):
                 match = re.search(r"\s+".join(re.escape(word) for word in proof.split()), gm, re.I)
                 if match:
                     outcomes.append((match.start(), kind, "", proof))
+        if signal and "movement" in signal:
+            outcomes.append((signal["offset"], signal["movement"],
+                             self.location_label(signal["destination"], catalog), signal["movement_evidence"]))
         if not outcomes:
             return SceneUpdate(intent)
         # An interruption cancels arrival cues earlier in the exchange. If
         # departure is known, the party stays in transit until a new arrival.
-        offset, movement, destination, evidence = max(outcomes, key=lambda row: row[0])
+        offset, movement, destination, evidence = max(enumerate(outcomes),
+            key=lambda item: (item[1][0], item[1][1] == "blocked", item[0]))[1]
         if movement == "blocked":
             departure = next((row for row in reversed(sorted(outcomes)) if row[1] == "departure"), None)
             if departure:
@@ -326,26 +373,17 @@ class SceneStore:
         if observations is None:
             saved = db.execute("SELECT observations FROM campaign_scene_updates WHERE turn_id=?", (turn,)).fetchone()
             observations = json.loads(saved["observations"]) if saved else []
-        signal = self.signal(db, turn)
-        if signal is not None:
-            if "movement" in signal and (signal["movement"] != "arrival" or clean_location_label(signal["destination"])):
-                update = SceneUpdate(travel_destination(player), signal["movement"],
-                                     self.location_label(signal["destination"], catalog),
-                                     signal["movement_evidence"], signal["offset"])
-                if update.movement == "blocked":
-                    corroborated = self.update(player, gm, catalog)
-                    if corroborated.movement == "departure":
-                        update = corroborated
-                elif update.movement == "arrival":
-                    room, proof, offset = self.interior_arrival(gm)
-                    if room and offset > update.offset:
-                        if FLOOR_LABEL.search(update.destination) and not FLOOR_LABEL.search(room):
-                            room = clean_location_label(f"{room} on {update.destination}") or room
-                        update = SceneUpdate(update.intent, "arrival", self.location_label(room, catalog), proof, offset)
-            else:
-                update = self.update(player, gm, catalog)
-        else:
-            update = self.update(player, gm, catalog, observations)
+        stored = self.signal(db, turn) or {}
+        signal = validate_scene(gm, stored)
+        if stored.get("movement_denied"):
+            signal["movement_denied"] = True
+        opening = self.movement_context(db, turn)["opening"]
+        update = self.update(player, gm, catalog, observations, signal, opening=opening)
+        if update.movement == "arrival" and signal.get("movement") == "arrival" and update.offset > signal["offset"]:
+            floor = signal["destination"]
+            if FLOOR_LABEL.search(floor) and not FLOOR_LABEL.search(update.destination):
+                room = clean_location_label(f"{update.destination} on {floor}") or update.destination
+                update = SceneUpdate(update.intent, "arrival", self.location_label(room, catalog), update.evidence, update.offset)
         db.execute("""
             INSERT INTO campaign_scene_updates VALUES(?,?,?,?,?,?,?) ON CONFLICT(turn_id) DO UPDATE SET
                 intent=excluded.intent,movement=excluded.movement,destination=excluded.destination,
@@ -360,18 +398,38 @@ class SceneStore:
         return json.loads(row["payload"]) if row else None
 
     @staticmethod
+    def movement_context(db, turn_id):
+        return db.execute("""
+            SELECT current.player, NOT EXISTS (
+                SELECT 1 FROM turns previous WHERE previous.campaign=current.campaign AND previous.id<current.id
+            ) AS opening FROM turns current WHERE current.id=?
+        """, (turn_id,)).fetchone()
+
+    @staticmethod
     def save_signal(db, turn_id, gm, metadata, *, foreground=False):
         accepted = validate_scene(gm, metadata)
         recovered = corroborate_scene(gm, accepted) if foreground else {}
         signal = {**(SceneStore.signal(db, turn_id) or {}), **accepted, **recovered}
         proposed = metadata if isinstance(metadata, dict) else {}
+        context = SceneStore.movement_context(db, turn_id)
+        if proposed.get("_verified_movement_failure") is True or signal.get("movement_denied"):
+            for key in ("movement", "destination", "movement_evidence", "offset"):
+                signal.pop(key, None)
+            signal["movement_denied"] = True
+        permitted = movement_allowed(context["player"], context["opening"])
+        if not permitted:
+            for key in ("movement", "destination", "movement_evidence", "offset"):
+                signal.pop(key, None)
         for field, unchanged in (("movement", "none"), ("conversation", "keep")):
             value = proposed.get(field)
             quote = proposed.get(f"{field}_evidence")
             failure = ("missing evidence" if not isinstance(quote, str) or not quote.strip()
                        else "evidence absent from narration" if exact_offset(gm, quote) is None
                        else "evidence did not support the proposed change")
-            decision = ("accepted" if field in accepted else "missing" if value is None
+            decision = ("rejected: verified movement failure" if field == "movement" and signal.get("movement_denied")
+                        else "rejected: no player movement attempt" if field == "movement" and not permitted
+                        and value not in (None, unchanged)
+                        else "accepted" if field in accepted else "missing" if value is None
                         else "unchanged" if value == unchanged else f"rejected: {failure}")
             print("Scene validation:", json.dumps({
                 "turn": turn_id, "field": field, "proposed": value, "decision": decision,
@@ -441,18 +499,23 @@ class SceneStore:
                     offset = first.offset
             db.execute("INSERT OR IGNORE INTO campaign_scene_turns VALUES(?,?,?,?)", (ident, scene["id"], pos, offset))
             self.actors(db, scene["id"], ident, pos, action, narration[offset:], catalog)
-            self.project_focus(db, scene["id"], ident, pos)
+            if not conversation_ended(action):
+                self.project_focus(db, scene["id"], ident, pos)
         db.execute("UPDATE campaign_scenes SET last_turn=?,step=? WHERE id=?", (turn_id, pos, scene["id"]))
         self.events(db, campaign, scene["id"], turn_id, gm)
 
     def actors(self, db, scene_id, turn_id, step, player, gm, catalog, observations=()):
         states = {}
-        ending = bool(END_CONVERSATION.search(player))
+        ending = conversation_ended(player)
         if ending:
             db.execute("""
                 UPDATE campaign_scene_actors SET conversation_step=NULL,last_turn=?
                 WHERE scene_id=? AND last_turn<=?
             """, (turn_id, scene_id, turn_id))
+            db.execute("""
+                UPDATE campaign_scene_focus SET speaker='',turn_id=?,step=?
+                WHERE scene_id=? AND turn_id<=?
+            """, (turn_id, step, scene_id, turn_id))
         for sentence in sentences(player):
             if not CONTACT.search(sentence) or RUMOUR.search(sentence) or ASSUMPTION.search(sentence) or PAST.search(sentence):
                 continue
@@ -464,9 +527,11 @@ class SceneStore:
                     """, (scene_id, entity)).fetchone()
                     if present and present["present"]:
                         states[entity] = (1, step if not ending and CONVERSATION.search(sentence) else None)
-        if not ending and not states and CONVERSATION.search(player) and re.search(
-            r"\b(?:him|her|them)\b", player, re.I
-        ) and not (RUMOUR.search(player) or ASSUMPTION.search(player) or PAST.search(player) or NEGATED.search(player)):
+        speech = player_dialogue(player)
+        continuation = speech and (not speech["target"] or REFERENCE.fullmatch(speech["target"]))
+        pronoun_contact = (CONVERSATION.search(player) and re.search(r"\b(?:him|her|them)\b", player, re.I)
+                           and not (RUMOUR.search(player) or ASSUMPTION.search(player) or PAST.search(player) or NEGATED.search(player)))
+        if not ending and not states and (continuation or pronoun_contact):
             idle = setting_int("CIRCE_SCENE_CONVERSATION_TURNS", 6, 1, 50)
             conversation = db.execute("""
                 SELECT entity_id FROM campaign_scene_actors WHERE scene_id=? AND present=1
@@ -474,11 +539,20 @@ class SceneStore:
             """, (scene_id, step - idle, turn_id)).fetchall()
             if len(conversation) == 1:
                 states[conversation[0]["entity_id"]] = (1, step)
-        for sentence in sentences(gm):
+            elif continuation and not conversation:
+                # Unnamed, evidence-backed speakers may have a focus row before indexing identifies them.
+                db.execute("""
+                    UPDATE campaign_scene_focus SET turn_id=?,step=?
+                    WHERE scene_id=? AND speaker<>'' AND step>? AND turn_id<=?
+                """, (turn_id, step, scene_id, step - idle, turn_id))
+        # Direct speech can mention absent NPCs and its punctuation can split
+        # a sentence. Project roster changes from the surrounding narration.
+        narration = DIALOGUE.sub(lambda match: ". " if match[0][1:-1].endswith((".", "!", "?")) else " ", gm)
+        for sentence in sentences(narration):
             if RUMOUR.search(sentence) or ASSUMPTION.search(sentence) or PAST.search(sentence) or CONDITIONAL.search(sentence):
                 continue
             for (entity, _, _), pos, end in self.mentions(sentence, catalog, "npc"):
-                span = evidence_span(gm, sentence[:end])
+                span = evidence_span(narration, sentence[:end])
                 after = sentence[end:]
                 if not span or span[2] or THIRD_PARTY.search(sentence[:pos]) or NEGATED.search(after):
                     continue
@@ -613,14 +687,16 @@ class SceneStore:
                     _, tail_cues = self.save_update(db, tail["id"], tail["player"], tail["gm"], catalog,
                                                     observations if tail["id"] == turn_id else None)
                     self.actors(db, scene["id"], tail["id"], step, tail["player"], tail["gm"][gm_offset:], catalog, tail_cues)
-                    self.project_focus(db, scene["id"], tail["id"], step)
+                    if not conversation_ended(tail["player"]):
+                        self.project_focus(db, scene["id"], tail["id"], step)
                 db.execute("UPDATE campaign_scenes SET step=?,last_turn=? WHERE id=?",
                            (len(rows) - index, rows[-1]["id"], scene["id"]))
                 if len(rows) - index > 1:
                     self.reconcile(db, campaign, rows[-1]["id"], startup=True)
                 return
             self.actors(db, scene["id"], row["id"], row["step"], row["player"], row["gm"][row["gm_offset"]:], catalog, cues)
-            self.project_focus(db, scene["id"], row["id"], row["step"])
+            if not conversation_ended(row["player"]):
+                self.project_focus(db, scene["id"], row["id"], row["step"])
 
     def snapshot(self, campaign):
         with self.connect() as db:
@@ -642,22 +718,30 @@ class SceneStore:
                 FROM campaign_scene_turns m JOIN turns t ON t.id=m.turn_id
                 WHERE m.scene_id=? ORDER BY m.step DESC LIMIT 4
             """, (scene["id"],)).fetchall()
-            open_events = db.execute("""
+            current_events = db.execute("""
                 SELECT id,scene_id,topic,source_turn FROM campaign_open_events
-                WHERE campaign=? AND resolved_turn IS NULL
-                ORDER BY (scene_id=?) DESC,source_turn DESC LIMIT 16
+                WHERE campaign=? AND scene_id=? AND resolved_turn IS NULL
+                ORDER BY source_turn DESC,id LIMIT 16
             """, (campaign, scene["id"])).fetchall()
+            open_events = current_events + (db.execute("""
+                SELECT id,scene_id,topic,source_turn FROM campaign_open_events
+                WHERE campaign=? AND scene_id<>? AND resolved_turn IS NULL
+                ORDER BY source_turn DESC,id LIMIT ?
+            """, (campaign, scene["id"], 16 - len(current_events))).fetchall() if len(current_events) < 16 else [])
         participants = [row["name"] for row in actors if row["conversation_step"] is not None
                         and row["conversation_step"] > scene["step"] - idle]
         if focus and not any(row["conversation_step"] is not None and row["conversation_step"] > focus["step"]
                              for row in actors):
             participants = [focus["speaker"]] if focus["speaker"] and focus["step"] > scene["step"] - idle else []
+        history = [{"player": row["player"][:1200], "gm": row["gm"][:1800]} for row in reversed(history)]
         return {
             "id": scene["id"], "location": scene["location"], "started_turn": scene["started_turn"],
             "in_transit": bool(scene["in_transit"]),
             "actor_ids": [row["entity_id"] for row in actors], "actors": [row["name"] for row in actors],
             "conversation": participants,
-            "history": [{"player": row["player"][:1200], "gm": row["gm"][:1800]} for row in reversed(history)],
+            "conversation_topic": conversation_topic(history, participants[0], (
+                row["name"] for row in actors if row["name"] != participants[0])) if len(participants) == 1 else "",
+            "history": history,
             "open_events": [dict(row) for row in open_events],
         }
 

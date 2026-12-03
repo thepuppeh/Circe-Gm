@@ -190,6 +190,7 @@ class EventSearch:
                 CREATE TABLE IF NOT EXISTS event_embeddings(
                     turn_id INTEGER NOT NULL, model TEXT NOT NULL, vector TEXT NOT NULL,
                     PRIMARY KEY(turn_id, model));
+                CREATE INDEX IF NOT EXISTS event_embedding_model ON event_embeddings(model,turn_id DESC);
                 CREATE TABLE IF NOT EXISTS entity_embeddings(
                     entity_id INTEGER NOT NULL, model TEXT NOT NULL, digest TEXT NOT NULL, vector TEXT NOT NULL,
                     PRIMARY KEY(entity_id, model));
@@ -283,6 +284,7 @@ class EventSearch:
                 phrases.append('"' + " ".join(tokens) + '"')
         expression = " OR ".join(dict.fromkeys(phrases))
         with self.connect() as db:
+            db.execute("BEGIN")
             lexical = db.execute("""
                 WITH matches AS MATERIALIZED (
                     SELECT t.id,m.group_id,bm25(memory_events_fts,5,1) AS rank
@@ -366,11 +368,13 @@ class EventSearch:
         if not profiles or not self.embedder:
             return {}
         fingerprints = {eid: hashlib.sha256(text.encode()).hexdigest() for eid, text in profiles.items()}
+        marks = ",".join("?" for _ in fingerprints)
         with self.lock, self.connect() as db:
-            cached = db.execute("""
+            cached = db.execute(f"""
                 SELECT c.entity_id,c.digest,c.vector FROM entity_embeddings c
                 JOIN entities e ON e.id=c.entity_id WHERE e.campaign=? AND c.model=?
-            """, (campaign, self.embedder.model)).fetchall()
+                AND c.entity_id IN ({marks})
+            """, (campaign, self.embedder.model, *fingerprints)).fetchall()
             vectors = {r["entity_id"]: json.loads(r["vector"]) for r in cached
                        if fingerprints.get(r["entity_id"]) == r["digest"]}
         with self.lock:
@@ -432,6 +436,19 @@ class EventSearch:
             if score:
                 scored.append((score, eid, event[:600]))
         results = []
+        if self.embedder and (terms or labels) and scored:
+            # Embedding calls release the read snapshot. Recheck candidates against
+            # SQLite before exposing any history selected with those vectors.
+            with self.connect() as db:
+                ids = tuple(eid for _, eid, _ in scored)
+                marks = ",".join("?" for _ in ids)
+                current = {row["id"]:row for row in db.execute(
+                    f"SELECT id,event,player,gm FROM turns WHERE campaign=? AND processed=1 AND id IN ({marks})",
+                    (campaign, *ids))}
+            lexical_source = {row["id"]:(row["player"], row["gm"]) for row in lexical}
+            scored = [hit for hit in scored if hit[1] in current and current[hit[1]]["event"] == candidates[hit[1]]
+                      and (hit[1] not in lexical_source or
+                           lexical_source[hit[1]] == (current[hit[1]]["player"], current[hit[1]]["gm"]))]
         for score, eid, event in concise_events(scored, labels):
             results.append((event, {"source": "campaign history", "turn": eid, "score": round(score, 3),
                                     "keyword": round(keyword.get(eid, 0), 3),

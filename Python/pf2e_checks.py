@@ -15,7 +15,7 @@ STATISTIC_ALIASES = dict(zip(
      "survival", "thievery", "perception", "perception"),
 ))
 CLIMB_INTENT = re.compile(
-    r"^\s*(?:i|we)\s+(?:(?:attempt|try|start|begin) to\s+)?(?:climb|scale)\b(?:\s+(.*))?", re.I
+    r"^\s*(?:i|we)\s+(?:(?:attempt|try|start|begin) to\s+)?(?:climb|scale)\b(?:\s+(.*))?", re.I | re.S
 )
 BARE_RETRY = re.compile(
     r"^\s*(?:(?:i|we)\s+|can i\s+)?(?:retry|reroll|re-roll|try again|roll again|try it again)"
@@ -66,12 +66,29 @@ def checked_narration(verified):
             "The holds offer firm purchase, and the climb goes smoothly.",
         )[degree]
     consequences = {
-        "diplomacy": ("The request meets resistance.", "The request gains a hearing."),
-        "deception": ("The account leaves doubts unanswered.", "The account holds up under scrutiny."),
-        "intimidation": ("The warning fails to secure compliance.", "The warning carries weight."),
+        "diplomacy": ("The request is firmly refused and further pressure would strain the exchange.",
+                      "The request meets resistance.", "The request gains a hearing.",
+                      "The appeal makes a strong impression. The decision still rests with the listener."),
+        "deception": ("The account draws immediate suspicion.", "The account leaves doubts unanswered.",
+                      "The account holds up under scrutiny.", "The account sounds convincing and draws little scrutiny."),
+        "intimidation": ("The pressure backfires and hardens the response.", "The warning fails to secure compliance.",
+                         "The warning carries weight.", "The warning makes a strong impression without deciding the response."),
     }
-    return consequences.get(statistic, ("The obstacle still stands in the way.",
-                                        "The immediate obstacle gives way."))[degree >= 2]
+    return consequences.get(statistic, ("The attempt goes badly and makes no progress.",
+                                        "The obstacle still stands in the way.",
+                                        "The immediate obstacle gives way.",
+                                        "The attempt goes smoothly and makes clear progress."))[degree]
+
+
+def narration_constraint(verified):
+    if verified["visibility"] == "secret":
+        return ("This is an observation-only response. The outcome is intentionally withheld. Describe only "
+                "what was already apparent. Reveal no new clue and do not imply success, failure, or a check.")
+    consequence = checked_narration(verified)
+    return (f"Binding verified {verified['statistic']} outcome: {verified['degree']}. "
+            f"Required meaning: {consequence} Express it in fresh in-world prose. "
+            "A social outcome affects the immediate reception only. Do not promise cooperation, access, or a new favor. "
+            "All existing requirements and the NPC's authority, loyalties, and boundaries still apply.")
 
 
 def check_statistics(data):
@@ -105,24 +122,50 @@ def simple_dc(plan):
     return dc if type(dc) is int and dc in SIMPLE_DCS.values() else None
 
 
-def climb_plan(text):
+def climb_plan(text, scene=None):
     """Resolve straightforward Climb intent without asking for mechanics."""
     action = CLIMB_INTENT.match(text)
     if not action:
         return None
     target = action[1] or ""
+    original, _, answers = target.partition("\nClarification supplied: ")
+    surface = r"\b(?:wall|tree|rope|ladder|stairs?|steps?|slope|rigging|cliff|ceiling|rock|fence|building|tower|ledge|surface)\b"
+    latest = answers.rsplit("\n", 1)[-1]
+    if answers and (re.search(r"^\s*(?:i|we)\s+(?!mean\b|use\b|have\b|answer\b|"
+                              r"can (?:grip|reach|see)\b|am using\b)", latest, re.I)
+                    or not (re.search(surface, latest, re.I) or re.search(
+                        r"\b(?:holds?|handholds?|footholds?|stones?|anchor|hooks?|climbing (?:kit|gear)|rough|slippery|smooth)\b",
+                        latest, re.I))):
+        return {"action":"unrelated"}
     if not re.search(r"\b(?:wall|tree|rope|ladder|stairs?|steps?|slope|rigging|cliff|ceiling|rock|"
                      r"fence|building|tower|ledge|surface)\b", target, re.I):
         return {"action": "clarify", "question": "What are you trying to climb, and what can you grip or stand on?"}
-    if re.search(r"\b(?:ladder|stairs?|steps?)\b", target, re.I) and not re.search(
+    history = " ".join(row.get("gm", "") for row in (scene or {}).get("history", [])[-2:])
+    secured_rope = bool(re.search(r"\b(?:anchored|secured|fixed) rope\b[^.!?]{0,80}\b(?:wall|overhang|ceiling|surface)\b", history, re.I)
+                        and not re.search(r"\b(?:no|not|never|if|might|could)\b", history, re.I)
+                        and re.search(r"\b(?:using|use|with|grip)\s+(?:the |that |my )?(?:anchored |secured |fixed )?rope\b",
+                                      answers, re.I))
+    smooth = bool(re.search(r"\b(?:smooth|sheer)\b.{0,30}\b(?:glass|metal|surface|wall)\b", target, re.I))
+    overhang = bool(re.search(r"\b(?:ceiling|overhang)\b", target, re.I))
+    if smooth and not secured_rope:
+        return {"action": "clarify", "question": "What will you grip on the smooth surface, or are you using climbing gear?"}
+    if overhang and not secured_rope:
+        return {"action": "clarify", "question": "What handholds or climbing gear are available on the overhang?"}
+    obstacle = re.search(surface, original)
+    if not obstacle:
+        for answer in reversed(answers.splitlines()):
+            nearby = re.search(r"\b(?:there (?:is|are)|nearby|beside the)\b", answer, re.I)
+            identified = re.search(r"^\s*(?:i mean|it is|it's)\b", answer, re.I)
+            obstacle = re.search(surface, answer) if not nearby or identified else None
+            if obstacle:
+                break
+    if not obstacle:
+        return {"action":"clarify","question":"Which surface are you actually climbing?"}
+    if obstacle and re.fullmatch(r"ladder|stairs?|steps?", obstacle[0], re.I) and not re.search(
         r"\b(?:broken|unstable|slippery|crumbling|dangerous|slick|missing)\b", target, re.I
     ):
         return {"action": "reply"}
-    if re.search(r"\b(?:smooth|sheer) (?:glass|metal|surface|wall)\b", target, re.I):
-        return {"action": "clarify", "question": "What will you grip on the smooth surface, or are you using climbing gear?"}
-    if re.search(r"\b(?:ceiling|overhang)\b", target, re.I):
-        return {"action": "clarify", "question": "What handholds or climbing gear are available on the overhang?"}
-    if re.search(r"\b(?:stone wall|rock wall|cliff|crumbling|slippery|slick|small handholds)\b", target, re.I):
+    if smooth or overhang or re.search(r"\b(?:stone wall|rock wall|cliff|crumbling|slippery|slick|small handholds)\b", target, re.I):
         tier, reason = "expert", "The wall or incline has limited holds or a difficult surface."
     else:
         tier, reason = "trained", "This is an uncertain climb. The bridge uses a standard simple DC unless the scene establishes a harder surface."
