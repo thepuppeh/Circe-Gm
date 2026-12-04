@@ -1,12 +1,88 @@
 # Circe GM
 
-Circe is a local AI gamemaster prototype for Pathfinder 2e. Foundry VTT supplies the character sheet and applies supported mechanical actions. The Python bridge coordinates narration through Ollama, stores campaign memory in SQLite, exports notes to Obsidian, and can retrieve passages from local PDFs or request illustrations from ComfyUI.
+I’m building Circe as a local AI gamemaster prototype for Pathfinder 2e. Foundry handles character sheets and the rules I’ve wired up so far. The Python bridge handles Ollama narration, SQLite campaign memory, Obsidian exports, and optional PDF lookups and ComfyUI art. I’m still figuring out where a local model can help at the table and where it needs the GM’s judgment.
 
 Use [INSTALL.txt](INSTALL.txt) to set up a separate test installation, configure local paths, and check the bridge and Foundry connection. The project is still in development.
 
-## v10.1.0-dev.8
+Want to follow along or try a test build? [Join the Discord](https://discord.gg/JpqAFunSU6).
 
-This development checkpoint pairs bridge `10.1.0-dev.8` (reported by `/health`) with Foundry module `9.5.0`. It adds model selection, pending actions, and reversible campaign corrections. Back up the campaign database before upgrading and test the bridge and module together in a disposable world. [Setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
+On Windows, open **Circe Control Panel.exe** for bridge controls, live logs, service checks, and backups. The panel keeps separate Smoke-test and Live profiles and can create a desktop shortcut. The BAT launcher remains available for development. [Control panel setup and build instructions](CONTROL-PANEL.md)
+
+## v10.1.0-dev.9
+
+This development checkpoint pairs bridge `10.1.0-dev.9` (reported by `/health`) with Foundry module `9.6.0`. I’ve added a Windows Control Panel, optional LanceDB memory, and a Foundry shopping window. The shop’s Buy and Sell tabs are the path I’ve verified. Natural-language trading is still experimental. Back up the campaign database before upgrading and test the bridge and module together in a disposable world. [Setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
+
+## Memory retrieval
+
+SQLite stores transcripts, evidence, identities, scene state, and corrections. In Foundry, **Memory retrieval backend** defaults to **SQLite**. To try semantic retrieval, install LanceDB in the bridge’s Python interpreter and select an installed Ollama embedding model such as **EmbeddingGemma** in the Control Panel profile. Manual launches can set `CIRCE_EMBED_MODEL`. Restart the bridge and select **LanceDB semantic index** in the Foundry world. The bridge rebuilds the derived index in the background and uses SQLite while it catches up. **Check Health** and `(memory route)` show which backend the bridge actually used.
+
+Every LanceDB hit is checked against the current SQLite campaign and event fingerprint. Corrected or deleted evidence cannot be returned by an outdated index. The sidecar holds vectors and fingerprints. Rebuild it by stopping the bridge and moving `semantic-index` out of the memory directory. The first LanceDB request recreates it. Back up the SQLite database for recovery.
+
+Increase `CIRCE_NARRATION_CONTEXT_TOKENS` together with the existing memory and history character budgets when established facts are missing from the prompt. `CIRCE_NARRATION_REVIEW=1` enables an optional structured continuity check and a revision when the reviewer detects a concrete conflict. Both settings are independent of the retrieval backend.
+
+In Foundry, **Review narration for continuity** controls review for that world. The environment flag remains available to clients that do not send a world preference. `(retrieval status)` reports the selected backend, the backend last used, dependency or embedding availability, and the LanceDB catch-up state.
+
+## Inventory and economy
+
+Natural turns use ordered action plans. Explicit inventory commands remain available. Confirmed transactions are stored internally, and ordinary success messages omit receipt IDs.
+
+**Chat Interpretation Mode** is a persistent Foundry world setting. **Automatic** keeps the existing behavior. **Structured RP** sends native `/me`, `/emote`, and `/ic` messages and dialogue in single or double quotes to the roleplay planner. Unquoted text is OOC, with an exception for answers to a pending clarification. Parenthesized commands remain separate, and optional inline tags guide roleplay actions. Foundry still displays native emotes once.
+
+Use `/circe appearance DESCRIPTION` to save a stable description on the bound character, `/circe appearance` to view it, or `/circe appearance clear` to fall back to the sheet. Circe takes ancestry, heritage, gender, pronouns and public biography from Foundry when available. It reads equipped clothing and active conditions separately. It uses only available character details and treats private biography as out of scope.
+
+Ask an established merchant to browse their stock to open the **Merchant** window. Reopen it with the storefront button in **Token Controls**. Use **Buy** and **Sell** to compare stock, quantities, and prices in PF2e coin denominations. Each submission trades one kind of item in the chosen quantity. Foundry still verifies stock, affordability, and the final transfer, and the active GM confirms it through the current local session. Shop terms and refusals come from the campaign.
+
+I’m keeping natural-language buying and selling experimental. The planner can still miss a commitment or fail to resolve multiple operations. The shop window handles ordinary trading when that happens. Explicit commands remain available for testing and advanced use. Native verification status and the walkthrough are in the [merchant smoke test](MERCHANT-SMOKE-TEST.md).
+
+The [isolated Foundry merchant smoke test](MERCHANT-SMOKE-TEST.md) covers a complete encounter, native emotes, quoted chat, appearance, and both sides of each transfer.
+
+Optional inline hints include `(buy)`, `(sell)`, `(equip)`, `(unequip)`, `(use)`, `(roll)`, `(travel)`, `(inspect)`, and `(recall)`. Use natural roleplay before the tag. `(attack)` and `(cast)` identify actions that still need the native sheet. Tags leave ownership, dice, prices, and NPC resistance subject to validation.
+
+`(elaborate)` and `(shorter)` show an alternate reading without advancing the campaign. `(cancel that)` withdraws the latest tracked story-only exchange for the bound character and rebuilds the scene. `(retry)` withdraws it and runs the previous action again. Circe keeps withdrawn text in the GM correction audit. Exchanges with verified or possible mechanical changes require Foundry reconciliation first.
+
+### Settlement markets
+
+Use `(market)` to see discovered establishments and types of shops you can look for. Use `(market smithy)`, `(market outfitter)`, or `(market apothecary)` to find an available shop. `(market smith)` also works. Natural requests to find a shop use the same registry. SQLite records the establishment's identity, name, category, location, and associated NPCs. Existing merchants keep their inventories. New Foundry stock is created on the first commercial encounter.
+
+Entering a known establishment supplies its merchant context even before a conversation begins. Stock and price inquiries read live inventory and can be answered without an executable plan. Purchases and sales still require agreement, direction and quantity validation, and native Foundry confirmation.
+
+Circe assigns each roleplay message an ordered set of narrative actions, information requests or proposed operations. Only proposed operations need source spans. A verification pass can reject a read or operation and ask the same interpreter to reconsider it. Trades verify the direction of goods and payment, and checks verify the statistic against a concrete obstacle. An unresolved operation stops dependent steps. Natural roleplay, Structured RP and optional action tags use the same interpretation contract.
+
+The bridge sequences operations using verified Foundry receipts, check results, and arrivals. The planner supplies order without a dependency graph. When an operation is malformed, declined or unconfirmed, independently verified dialogue and reads can proceed against the current state. Dialogue or information that would assume the attempt succeeded stays unresolved.
+
+The first commercial interaction with an eligible, established merchant asks the active Foundry GM client to prepare its native PF2e Merchant actor. An inquiry quotes the resulting live stock and does not transfer goods or coins. The GM can also use `(market TYPE)` to discover and prepare a shop explicitly. A reservation, an interrupted Foundry creation, and a successfully linked actor have separate recovery paths.
+
+Confirmed arrivals initialize settlement markets. `(scene status)` shows the known region, settlement, district, building, and room. Moving into an established local place keeps the enclosing settlement. An unresolved journey has no active settlement market. The active Foundry GM can use `(set settlement NAME)` to initialize or correct the settlement without moving the character or resolving travel.
+
+Scene state keeps a canonical establishment and speaker when supported by campaign evidence. Incidental traversal descriptions are recorded separately from the location. Repair on opening a campaign can recover a confirmed shop visit and associated speaker from its saved exchange. It keeps the original transcript and leaves genuinely ambiguous identities unresolved.
+
+Pending clarifications retain the original action and its scene and speaker context. Separate requests can continue without supplying an answer. Use `(cancel action)` to abandon the previous action explicitly.
+
+Circe includes a small original example setting. Established locations in your own campaign take priority, and you can supply your own legally obtained reference PDFs.
+
+Circe uses established campaign location facts for population, settlement level, prosperity, culture, geography, trade connections, and available professions. A shop or room can refer to its enclosing settlement through a `settlement` fact. Explicit `merchant_professions` and `rarity_access` facts constrain the market. Capacity is saved on first use. Unidentified places share a small campaign-wide capacity until a settlement is established. Existing manually linked Foundry merchants retain their inventories.
+
+Generated merchants store a deterministic seed and initial stock policy. The installed PF2e equipment compendium supplies eligible items and base prices. Foundry owns current stock, price data and funds. SQLite links the canonical NPC to the confirmed Actor ID. Generated actors use region, settlement, and category folders and can use an existing public portrait. Revisiting a shop reuses its actor and never tops up depleted stock. A GM can explicitly restock the existing actor in Foundry. Automatic restocking, changes to settlement capacity, and supply-chain simulation remain future work.
+
+The active GM confirms inventory actions from the bound PF2e character. Populate a Foundry **Merchant** actor with actual stock, preferably equipment dragged from the PF2e compendium. Give merchants coin for purchases from players. Use **Loot** actors for caches and ground piles. Use an existing actor for gifts. Exact item and actor names or their Foundry IDs select the documents. Quote quantities as positive integers. The GM can decline a proposed exchange and negotiate in character before confirming it.
+
+| Command | Foundry outcome |
+|---|---|
+| `(buy Dagger \| Smith \| 2)` | Buy existing merchant stock at its live PF2e price |
+| `(sell Dagger \| Smith)` | Sell one owned dagger at half its PF2e price, using the merchant’s available coins |
+| `(loot Rope \| Camp Cache)`, `(drop Rope \| Ground Pile)` | Move an item from or to an existing loot actor |
+| `(gift Rope \| Scout)` | Transfer an owned item to an existing character or NPC |
+| `(equip Dagger)`, `(unequip Dagger)`, `(switch Dagger \| Shortsword)` | Change native PF2e carry state |
+| `(use Antidote (Lesser))` | Use an owned consumable through its native PF2e action |
+| `(ammo Arrows \| Shortbow \| 2)` | Spend ammunition compatible with the equipped weapon, without rolling a Strike |
+
+Send each transaction as its own message. Direct statements such as `I buy 2 Dagger from Smith.` and `I equip Dagger.` also open confirmation. A negotiated purchase or sale can include an agreed total, for example `(buy Dagger | Smith | 2 | 35 cp)`. The active GM must confirm that price. Negotiation leaves item quantities and money unchanged until confirmation. For more complex gear such as installed items, filled containers, equipment requiring investment, or unusual ammunition interactions, use the native sheet.
+
+Natural inventory questions, such as `I check what equipment and money I currently possess.`, read the bound Foundry character directly. `I attempt to drink a minor healing potion.` opens a confirmation for the owned consumable. Outside combat, Circe retrieves accessible held-use items when sufficient hands are free. It leaves weapons and shields in place. Retrieve items from nested, locked, or extradimensional storage on the native sheet. In combat, activate items from the PF2e sheet so the table can account for actions.
+
+For supported self-healing consumables, PF2e rolls the healing and Circe applies it to the bound character up to their live maximum HP. The native roll card remains visible with manual application disabled. The receipt records the roll, actual HP restored, and verified consumption. At full HP, confirmation still spends the item and restores zero HP. Other supported consumables use their native activation without Circe adding effects. Use the native sheet for targeted or damage consumables. Inventory queries and activations leave unrelated pending clarifications available. Treat Wounds and Battle Medicine still follow mechanical planning.
+
+Circe records a unique receipt after it verifies the change in Foundry. If the bridge misses a successful receipt, `(receipt ID)` resends it without moving goods or coins again. If Foundry partially applies a multi-actor operation or the request is interrupted, the world ledger blocks another Circe transaction until the GM checks and reconciles the sheets and uses `(inventory-resolve ID)`. Foundry's native inventory remains available for reconciliation.
 
 ## Ollama models
 
@@ -195,10 +271,14 @@ python -B tests/stress_memory.py --work-dir outputs --report outputs/CirceSource
 
 The Python tests use synthetic data and temporary databases. See [CONTRIBUTING.md](CONTRIBUTING.md) for compatibility checks, versioning, development snapshots, releases, and rollback. See [CHANGELOG.md](CHANGELOG.md) for the changes associated with each tag.
 
+Run `python tests/benchmark_action_planning.py qwen3:8b --unseen` to measure the current interpreter. Repeat with `--previous-planner` for the preceding dev.9 pipeline. The reports include incorrect executable proposals, invalid plans, clarifications and timing. These benchmarks exercise classification with controlled context. [Foundry merchant smoke test](MERCHANT-SMOKE-TEST.md)
+
+The local bridge writes a private request trace in `diagnostics/requests.jsonl` under the campaign database directory. It links player input, model proposals, validation, native Foundry results and narration by request ID. Request IDs stay out of gameplay chat. Treat the trace as private campaign data. Set `CIRCE_REQUEST_TRACE_FILE` to a separate path or to `off`. The bridge retains the current file and one rotated copy.
+
 ## Roadmap
 
-- Improve scene and memory accuracy across longer campaigns
-- Illustration quality and character identity consistency
-- Deterministic PF2e action validation with Foundry
-- World clock and simulation for NPCs, settlements, factions, economies, and events
-- Public release preparation, licensing review, and an installer
+![Circe dev.9 roadmap. Memory, scenes, artwork and PF2e checks have shipped in development checkpoints. The core inventory, equipment and commerce milestone is complete. Natural-language commerce is experimental. Combat and initiative are next, with living-world simulation planned.](docs/roadmap.png)
+
+**Complete** · Phase 4B core inventory, equipment and commerce. The dedicated merchant window is the verified path. Natural-language trading is experimental.
+
+**Planned** · Phase 4C combat and initiative. Later work covers the world clock, NPCs, settlements, factions, and economies. Circe's code uses the [GNU Affero General Public License v3](LICENSE). Foundry, Pathfinder compendiums, rulebooks and AI models are separate resources you install or supply yourself. [Third-party notices](THIRD-PARTY-NOTICES.md)

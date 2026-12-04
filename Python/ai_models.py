@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Discover local Ollama models and select the model for each Circe role."""
 import json
 import threading
@@ -42,22 +43,25 @@ def model_request(model, messages, options):
 
 
 class OllamaModels:
-    def __init__(self):
+    def __init__(self, open_url=None):
+        self.open_url = open_url or urlopen
         self.names = ()
+        self.remote = set()
         self.expires = 0
         self.active = {}
         self.capabilities = {}
         self.lock = threading.Lock()
 
-    @staticmethod
-    def read(path):
-        with urlopen(BASE_URL + path, timeout=4) as response:
+    def read(self, path):
+        with self.open_url(BASE_URL + path, timeout=4) as response:
             return json.load(response)["models"]
 
     def installed(self, *, refresh=False):
         with self.lock:
             if refresh or time.monotonic() >= self.expires:
-                self.names = tuple(sorted(item["name"] for item in self.read("/api/tags")))
+                models = self.read("/api/tags")
+                self.names = tuple(sorted(item["name"] for item in models))
+                self.remote = {item["name"] for item in models if item.get("remote_host") or item.get("remote_model")}
                 self.expires = time.monotonic() + 30
                 if refresh:
                     self.capabilities.clear()
@@ -87,15 +91,25 @@ class OllamaModels:
 
     def catalog(self, *, refresh=False):
         names = self.installed(refresh=refresh)
+        return {"installed": list(names), "compatible": self.compatible_models(names, "completion"),
+                "defaults": DEFAULT_MODELS}
+
+    def embedding_catalog(self):
+        names = self.installed(refresh=True)
+        local = [name for name in names if name not in self.remote
+                 and not name.casefold().endswith((":cloud", "-cloud"))]
+        return self.compatible_models(local, "embedding")
+
+    def compatible_models(self, names, capability):
         compatible = []
         for name in names:
             try:
-                if "completion" in self.model_capabilities(name):
+                if capability in self.model_capabilities(name):
                     compatible.append(name)
             except HTTPError as error:
                 if error.code != 404:
                     raise
-        return {"installed": list(names), "compatible": compatible, "defaults": DEFAULT_MODELS}
+        return compatible
 
     def validate_settings(self, choices):
         if (not isinstance(choices, dict) or set(choices) != set(DEFAULT_MODELS) or
@@ -115,7 +129,7 @@ class OllamaModels:
             if model not in self.capabilities:
                 request = Request(BASE_URL + "/api/show", json.dumps({"model":model}).encode(),
                                   {"Content-Type":"application/json"})
-                with urlopen(request, timeout=4) as response:
+                with self.open_url(request, timeout=4) as response:
                     self.capabilities[model] = json.load(response).get("capabilities", [])
             return self.capabilities[model]
 

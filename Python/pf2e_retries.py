@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Persistent adjudication of repeated PF2e checks."""
 import json
 import re

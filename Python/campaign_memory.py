@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Persistent, campaign-scoped memory and Obsidian export for Circe."""
 import json
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 from campaign_scene import SceneStore, departure_intent, merge_actor, place_key, sentences, travel_destination
 from memory_backup import daily_snapshots, retention, startup_backups
 from scene_protocol import SPEECH, label_key, named_introduction, validate_scene
+from inventory_history import InventoryHistory
 from memory_evidence import (
     Evidence, SCHEMA as EVIDENCE_SCHEMA, NEGATED, PAST, classify_span, contains, evidence_span,
     interacted, save_conflict, save_evidence, validate_fact,
@@ -486,14 +488,16 @@ class CampaignMemory:
             db.executescript(EVIDENCE_SCHEMA)
 
         model = os.environ.get("CIRCE_EMBED_MODEL", "").strip()
-        self.scenes = SceneStore(self.connect)
         from pf2e_retries import CheckHistory
         from campaign_gameplay import CampaignGameplay
         from campaign_corrections import CampaignCorrections
         self.check_history = CheckHistory(self.connect)
         self.gameplay = CampaignGameplay(self.connect)
+        self.scenes = SceneStore(self.connect)
         self.corrections = CampaignCorrections(self)
-        self.event_search = EventSearch(self.connect, embedder or (LocalEmbeddings(model) if model else None))
+        self.event_search = EventSearch(self.connect, embedder or (LocalEmbeddings(model) if model else None),
+                                        self.base / "semantic-index")
+        self.inventory_history = InventoryHistory(self)
 
     @contextmanager
     def connect(self):
@@ -866,18 +870,19 @@ class CampaignMemory:
                 break
         return selected
 
-    def context(self, campaign, player, fallback=None, *, source=None):
+    def context(self, campaign, player, fallback=None, *, source=None, backend="sqlite", include_private=True,
+                planned_destination=None):
         started = time.perf_counter()
         provider = self.event_search.embedder
         requests_before = provider.requests if isinstance(provider, LocalEmbeddings) else None
         scene_state = self.scenes.snapshot(campaign)
-        destination = travel_destination(player) if source is None else ""
+        destination = (planned_destination or travel_destination(player)) if source is None else ""
         if destination:
             with self.connect() as db:
                 target = self.find_entity(db, campaign, "location", destination, include_alias=True)
             if target:
                 destination = target["name"]
-        intended_travel = bool(destination or (source is None and departure_intent(player)))
+        intended_travel = bool(destination or (source is None and (planned_destination is not None or departure_intent(player))))
         moving = bool(scene_state and intended_travel
                       and (not destination or place_key(destination) != place_key(scene_state["location"])))
         recent = ([] if moving else scene_state["history"]) if scene_state else self.recent(campaign, fallback)
@@ -1026,18 +1031,29 @@ class CampaignMemory:
 
         historical = []
         mode = "keyword"
-        if recall:
+        lance = self.event_search.lance if backend == "lancedb" else None
+        if lance:
+            lance.ensure(campaign)
+        elif self.event_search.lance and source is None:
+            self.event_search.lance.deactivate(campaign)
+        contextual_history = (lance and source is None and not moving and len(history_topics(player)) >= 2)
+        if recall or contextual_history:
             labels = [label for eid in focus if eid in entities
                       for label in [entities[eid]["name"], *entities[eid]["aliases"][:4]]]
             query = player + (" " + reference["name"] if reference else "")
-            historical, mode = self.event_search.search(campaign, query, labels)
+            scene_labels = (*scene_state["conversation"], scene_state["location"]) if scene_state else ()
+            historical, mode = self.event_search.search(campaign, query, labels, backend=backend,
+                                                        scene_labels=tuple(filter(None, scene_labels)),
+                                                        contextual=not recall)
+            if contextual_history and not recall:
+                historical = historical[:2]
             if source == "history":
                 additional = self.historical_fact_evidence(campaign, list(dict.fromkeys(focus)), entities, player, historical)
                 historical = historical[:4 - len(additional)] + additional if additional else historical
-        if profile_mode == "hybrid":
+        if profile_mode == "hybrid" and mode != "hybrid+lancedb":
             mode = "hybrid"
         hooks = []
-        if source is None and not moving:
+        if include_private and source is None and not moving and not recall:
             with self.connect() as db:
                 hooks = [r["private_hook"][:500] for r in db.execute(
                     """SELECT t.private_hook FROM turns t WHERE t.campaign=? AND t.processed=1
@@ -1068,7 +1084,7 @@ class CampaignMemory:
             if cost <= remaining:
                 public["scene"] = scene_summary
                 remaining -= cost
-        if recall:
+        if historical:
             event_budget = remaining if not ranked else remaining * 3 // 5 if source == "history" else remaining * 2 // 5
             events = fit([event for event, _ in historical], max(2, event_budget + 2))
             public["recent_events"] = events
@@ -1088,6 +1104,8 @@ class CampaignMemory:
         ))
         self.last_route[campaign] = {
             "mode": source or public["retrieval_mode"], "sources": sources, "ranking": mode,
+            "retrieval_backend": "lancedb" if mode == "hybrid+lancedb" else "sqlite",
+            "requested_backend": backend,
             "names": [e["name"] for e in public["established_entities"]],
             "history_events": len(event_scores), "scores": scores + event_scores,
             "ms": round((time.perf_counter() - started) * 1000, 1),
@@ -1117,6 +1135,8 @@ class CampaignMemory:
 
     def command(self, campaign, text):
         edited = self.corrections.apply_command(campaign, text)
+        if edited and self.event_search.lance:
+            self.event_search.lance.refresh_if_active(campaign)
         if edited is not None:
             return edited
         correction = re.fullmatch(r"\(\s*(?:correct|retcon)\s+([^:()]+):\s*([\w ]+?)\s+is\s+([^()]+?)\s*\)", text, re.I)
@@ -1151,6 +1171,7 @@ class CampaignMemory:
             return "\n".join([
                 f"Scene {scene['id']} (from turn {scene['started_turn']})",
                 "Location: " + (scene["location"] or ("in transit" if scene["in_transit"] else "unconfirmed")),
+                *(f"{level.title()}: {name}" for level,name in scene.get("place",{}).items()),
                 "Active NPCs: " + (", ".join(scene["actors"]) or "none confirmed"),
                 "Conversation: " + (", ".join(scene["conversation"]) or "none active"),
                 *(["Conversation subject: " + scene["conversation_topic"]] if scene.get("conversation_topic") else []),
@@ -1275,9 +1296,11 @@ class CampaignMemory:
                 return "Recent campaign events:\n" + answer if answer else "No campaign events indexed yet."
         return None
 
-    def record(self, campaign, player, gm, extractor, *, scene_metadata=None):
+    def record(self, campaign, player, gm, extractor, *, scene_metadata=None, exchange=None):
         with self.connect() as db:
             turn_id = self.store_turn(db, campaign, player, gm, scene_metadata=scene_metadata)
+            if exchange is not None:
+                db.execute("INSERT INTO campaign_exchanges VALUES(?,?,?,?,?)", (turn_id,*exchange))
             projection = None if scene_metadata is None else db.execute("""
                 SELECT s.id,s.location,s.in_transit,u.movement,f.speaker
                 FROM campaign_scene_turns t JOIN campaign_scenes s ON s.id=t.scene_id
@@ -1725,6 +1748,8 @@ class CampaignMemory:
                 print(f"Could not record extraction failure for turn {turn_id}: {audit_error}", flush=True)
         else:
             print(f"Memory indexed turn {turn_id}.", flush=True)
+            if self.event_search.lance:
+                self.event_search.lance.refresh_if_active(campaign)
             try:
                 self.export(campaign)
             except (OSError, ValueError, sqlite3.Error) as error:

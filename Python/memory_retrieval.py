@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Local retrieval ranking and context limits."""
 import json
 import hashlib
@@ -8,6 +9,7 @@ import threading
 import time
 from http.client import HTTPConnection, HTTPException
 from artwork_models import GPU
+from lance_memory import ELIGIBLE, LanceMemory
 
 
 def budget(name, default):
@@ -179,11 +181,12 @@ class LocalEmbeddings:
 
 class EventSearch:
     """Derived event index and embeddings stored alongside the campaign database."""
-    def __init__(self, connect, embedder):
+    def __init__(self, connect, embedder, lance_path=None):
         self.connect = connect
         self.embedder = embedder
         self.query_cache = {}
         self.lock = threading.Lock()
+        self.lance = LanceMemory(lance_path, self) if lance_path is not None and embedder else None
         with connect() as db:
             db.executescript("""
                 BEGIN IMMEDIATE;
@@ -191,6 +194,25 @@ class EventSearch:
                     turn_id INTEGER NOT NULL, model TEXT NOT NULL, vector TEXT NOT NULL,
                     PRIMARY KEY(turn_id, model));
                 CREATE INDEX IF NOT EXISTS event_embedding_model ON event_embeddings(model,turn_id DESC);
+                CREATE TABLE IF NOT EXISTS lance_event_revisions(campaign TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS lance_turn_insert AFTER INSERT ON turns
+                WHEN new.processed=1 AND new.event!='' BEGIN
+                    INSERT INTO lance_event_revisions VALUES(new.campaign,1)
+                    ON CONFLICT(campaign) DO UPDATE SET revision=revision+1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS lance_turn_update AFTER UPDATE OF event,processed,private_hook,campaign ON turns
+                WHEN old.event IS NOT new.event OR old.processed IS NOT new.processed
+                OR old.private_hook IS NOT new.private_hook OR old.campaign IS NOT new.campaign BEGIN
+                    INSERT INTO lance_event_revisions VALUES(old.campaign,1)
+                    ON CONFLICT(campaign) DO UPDATE SET revision=revision+1;
+                    INSERT INTO lance_event_revisions SELECT new.campaign,1 WHERE old.campaign!=new.campaign
+                    ON CONFLICT(campaign) DO UPDATE SET revision=revision+1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS lance_turn_delete AFTER DELETE ON turns
+                WHEN old.processed=1 AND old.event!='' BEGIN
+                    INSERT INTO lance_event_revisions VALUES(old.campaign,1)
+                    ON CONFLICT(campaign) DO UPDATE SET revision=revision+1;
+                END;
                 CREATE TABLE IF NOT EXISTS entity_embeddings(
                     entity_id INTEGER NOT NULL, model TEXT NOT NULL, digest TEXT NOT NULL, vector TEXT NOT NULL,
                     PRIMARY KEY(entity_id, model));
@@ -394,7 +416,7 @@ class EventSearch:
         return {eid: min(1.0, sum(x*y for x, y in zip(query_vector, vector)))
                 for eid, vector in vectors.items() if len(vector) == len(query_vector)}
 
-    def search(self, campaign, query, labels):
+    def search(self, campaign, query, labels, *, backend="sqlite", scene_labels=(), contextual=False):
         lexical, recent, cached = self.candidates(campaign, query, labels)
         label_terms = {keyword_root(word) for label in labels for word in event_terms(label)}
         terms = {keyword_root(word) for word in history_topics(query)} - label_terms
@@ -421,29 +443,46 @@ class EventSearch:
                 keyword[row["id"]] += 0.28
         mode = "keyword"
         similarities = {}
+        supplement = {}
+        semantic_floor = 0.62
         if self.embedder and (terms or labels):
             similarities, mode = self.semantic_scores(campaign, query, candidates, cached)
+            if backend == "lancedb" and self.lance:
+                self.lance.ensure(campaign)
+                with self.lock:
+                    query_vector, _ = self.embed_batch(campaign, query, [])
+                if query_vector is not None:
+                    events, supplement = self.lance.nearest(campaign, query_vector)
+                    if events:
+                        candidates.update(events)
+                        similarities.update(supplement)
+                        mode = "hybrid+lancedb"
+                        if self.embedder.model.split(":", 1)[0].casefold() == "embeddinggemma":
+                            # Calibrated against the saved campaign paraphrase and negative probes.
+                            semantic_floor = max(0.48 if contextual else 0.34, max(supplement.values()) - 0.08)
         scored = []
         for eid, event in candidates.items():
             if patterns and eid not in anchored and not any(pattern.search(event) for pattern in patterns):
                 continue
             score = keyword.get(eid, 0)
             similarity = similarities.get(eid, 0)
-            if similarity >= 0.62:
+            if similarity >= (min(0.62, semantic_floor) if eid in supplement else 0.62):
                 score += 0.62 * similarity
             if recent_only:
                 score = 0.20
             if score:
+                if any(re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", event, re.I) for label in scene_labels):
+                    score += 0.08
                 scored.append((score, eid, event[:600]))
         results = []
-        if self.embedder and (terms or labels) and scored:
+        if scored:
             # Embedding calls release the read snapshot. Recheck candidates against
             # SQLite before exposing any history selected with those vectors.
             with self.connect() as db:
                 ids = tuple(eid for _, eid, _ in scored)
                 marks = ",".join("?" for _ in ids)
                 current = {row["id"]:row for row in db.execute(
-                    f"SELECT id,event,player,gm FROM turns WHERE campaign=? AND processed=1 AND id IN ({marks})",
+                    f"SELECT id,event,player,gm FROM turns WHERE campaign=? AND {ELIGIBLE} AND id IN ({marks})",
                     (campaign, *ids))}
             lexical_source = {row["id"]:(row["player"], row["gm"]) for row in lexical}
             scored = [hit for hit in scored if hit[1] in current and current[hit[1]]["event"] == candidates[hit[1]]

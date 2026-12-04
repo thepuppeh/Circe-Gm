@@ -1,17 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Split parenthesized chat from in-character actions before model routing."""
 from difflib import SequenceMatcher
 import re
+from scene_protocol import SPEECH
 
 
 COMMANDS = (
     "list loras", "list checkpoints", "load lora", "unload lora", "load checkpoint",
     "artwork status", "artwork priority", "artwork reference", "render status", "render again", "render",
     "portrait profile", "portrait versions", "portrait details", "portrait prompt", "portrait restore", "portrait lock", "portrait unlock",
-    "auto art on", "auto art off", "auto art status", "memory status", "memory route", "memory retry",
+    "auto art on", "auto art off", "auto art status", "memory status", "memory route", "memory retry", "retrieval status",
     "memory conflicts", "memory backups", "scene status", "scene repair", "pdf status", "pdf search",
     "lore status", "lore search", "character sheet", "character", "inventory", "history", "location", "sheet", "pdf",
     "recall", "rename npc", "merge npc", "hide npc", "restore npc", "cancel action", "models",
-    "delete", "correct", "undo correction",
+    "delete", "correct", "undo correction", "cancel that", "retry", "elaborate", "shorter", "market", "set settlement",
 )
 
 
@@ -22,19 +24,12 @@ def split_message(text):
         return "", [text]
     narrative, ooc = [], []
     start = depth = 0
-    quote_end = ""
-    escaped = False
+    quoted = iter(SPEECH.finditer(text))
+    quote = next(quoted, None)
     for index, character in enumerate(text):
-        if quote_end:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == quote_end:
-                quote_end = ""
-            continue
-        if character in ('"', "“", "‘"):
-            quote_end = {'"':'"', "“":"”", "‘":"’"}[character]
+        if quote and index >= quote.end():
+            quote = next(quoted, None)
+        if quote and quote.start() <= index < quote.end():
             continue
         if character == "(":
             if not depth:
@@ -51,6 +46,12 @@ def split_message(text):
     else:
         narrative.append(text[start:].strip())
     return " ".join(filter(None, narrative)), ooc
+
+
+def quoted_roleplay(text):
+    """Quoted dialogue outside OOC parentheses marks an in-character message."""
+    narrative, _ = split_message(text)
+    return bool(SPEECH.search(narrative))
 
 
 def parenthesized_answer(part):

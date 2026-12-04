@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run an isolated 10,000-exchange scene/retrieval benchmark without model calls."""
 import argparse
 import json

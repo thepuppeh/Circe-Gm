@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Local ComfyUI image generation from player-known campaign facts."""
 import hashlib
 import json

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Metadata recorded at render time and conservative recovery from old notes."""
 import json
 import re

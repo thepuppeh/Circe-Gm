@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from unittest.mock import patch
 
 from test_retrieval import MemoryFixture

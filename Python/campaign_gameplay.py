@@ -1,6 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Campaign-scoped workflow state, separate from narrated campaign events."""
 import json
 from ai_models import DEFAULT_MODELS
+from merchant_profiles import SCHEMA as MERCHANT_SCHEMA
 
 ATTITUDE_LABELS = {"hostile":-2, "unfriendly":-1, "indifferent":0, "friendly":1, "helpful":2}
 
@@ -14,6 +16,7 @@ class CampaignGameplay:
     def __init__(self, connect):
         self.connect = connect
         with connect() as db:
+            db.executescript(MERCHANT_SCHEMA)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS pending_actions (
                     campaign TEXT, actor TEXT, original TEXT NOT NULL, answers TEXT NOT NULL,
@@ -24,20 +27,36 @@ class CampaignGameplay:
                     campaign TEXT, actor TEXT, npc INTEGER, inclination INTEGER NOT NULL,
                     PRIMARY KEY(campaign, actor, npc));
             """)
-            if "roll_request" not in {row["name"] for row in db.execute("PRAGMA table_info(pending_actions)")}:
-                db.execute("ALTER TABLE pending_actions ADD COLUMN roll_request TEXT")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(pending_actions)")}
+            for name, datatype in (("roll_request", "TEXT"), ("action_id", "TEXT"), ("scene_id", "INTEGER"),
+                                   ("speaker_id", "INTEGER"), ("scope_turn", "INTEGER")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE pending_actions ADD COLUMN {name} {datatype}")
 
     def pending(self, campaign, actor):
         with self.connect() as db:
             return db.execute("SELECT * FROM pending_actions WHERE campaign=? AND actor=?", (campaign, actor)).fetchone()
 
-    def ask(self, campaign, actor, original, answers, question, roll_request=None):
+    def ask(self, campaign, actor, original, answers, question, roll_request=None, *, action_id=None, scene=None):
+        scene = scene or {}
         with self.connect() as db:
             db.execute("""
-                INSERT INTO pending_actions(campaign,actor,original,answers,question,roll_request) VALUES (?,?,?,?,?,?)
+                INSERT INTO pending_actions(campaign,actor,original,answers,question,roll_request,
+                                            action_id,scene_id,speaker_id,scope_turn)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(campaign,actor) DO UPDATE SET original=excluded.original,
-                    answers=excluded.answers,question=excluded.question,roll_request=excluded.roll_request
-            """, (campaign, actor, original, json.dumps(answers), question, roll_request))
+                    answers=excluded.answers,question=excluded.question,roll_request=excluded.roll_request,
+                    action_id=excluded.action_id,scene_id=excluded.scene_id,speaker_id=excluded.speaker_id,
+                    scope_turn=excluded.scope_turn
+            """, (campaign, actor, original, json.dumps(answers), question, roll_request, action_id,
+                  scene.get("id"), scene.get("speaker_id"), scene.get("step")))
+
+    @staticmethod
+    def in_scope(pending, scene):
+        scene = scene or {}
+        return (pending["scene_id"] == scene.get("id")
+                and (pending["speaker_id"] is None or pending["speaker_id"] == scene.get("speaker_id"))
+                and (pending["scope_turn"] is None or scene.get("step", 0) - pending["scope_turn"] <= 8))
 
     def cancel(self, campaign, actor):
         with self.connect() as db:

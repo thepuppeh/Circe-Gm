@@ -1,5 +1,18 @@
 # Dev.8 retrieval audit
 
+## Dev.9 real campaign follow-up
+
+The dev.9 comparison used a scratch copy of an earlier isolated smoke campaign with 13 processed public event summaries and the installed Ollama `embeddinggemma` model. The source database was opened read-only. Six questions had known supporting turns. Four unrelated questions tested abstention. Each case ran five times with a warm query-vector cache. The numbers below measure the production event-ranking path. SQLite still supplies the character records, and those records can answer some questions even when event search misses.
+
+| Backend | Supporting turn in first three | Unrelated questions with no event | Warm p50 / p95 | Bridge process RSS |
+|---|---:|---:|---:|---:|
+| SQLite | 2/6 | 4/4 | 3.31 / 4.19 ms | 105 MiB |
+| LanceDB hybrid | 6/6 | 4/4 | 10.29 / 11.54 ms | 108 MiB |
+
+The first build with real embeddings took 3.15 seconds. Loading the indexing stack increased bridge process RSS from about 25 MiB to 113 MiB in that run. Warm RSS above comes from sequential measurements in the same process, with LanceDB already loaded for both. It excludes Ollama. With the original similarity cutoff both routes found 2/6 targets. The dev.9 gain on this small corpus comes from the calibrated LanceDB relevance cutoff. The long-history regression separately demonstrates finding an old memory beyond SQLite's bounded candidate window. These results do not establish precision for a larger campaign or another embedding model.
+
+Two narration probes used the same saved campaign and `circe-rp`. The SQLite draft misidentified Varek. LanceDB supplied the correct identity, though its first draft also assigned dialogue to the player. A continuity revision removed the invented dialogue and retained the correct identity, but added an unsupported personality inference. The Alden drafts were expressive and retained his maritime background, but included unsupported career details even with review. The 16,384-token run received the same 3.8–4.6k serialized characters as the 8,192-token LanceDB run. Review runs took about 16–19 seconds versus about 5 seconds for the two unreviewed warm LanceDB runs. A larger window showed no demonstrated benefit on these inputs. Keep the existing default window and leave review opt-in.
+
 ## Existing retrieval
 
 | Area | Existing implementation |

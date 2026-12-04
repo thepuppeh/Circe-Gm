@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ComfyUI inventory, validated workflow choices, and cooperative GPU scheduling."""
 import json
 import math

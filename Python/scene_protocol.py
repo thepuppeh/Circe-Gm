@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Narration contract and grounded state changes shared by play and recovery."""
 import re
 from dataclasses import dataclass
@@ -158,13 +159,20 @@ def validate_scene(gm, metadata):
     proof = checked_quote(gm, metadata.get("movement_evidence"))
     if kind in ("arrival", "departure", "blocked") and proof:
         quote, sentence, offset = proof
+        actor = metadata.get("_player_actor")
+        # Interpret the known bound character as the party subject without
+        # changing the literal narration, selected quote or saved offsets.
+        subject = re.compile(r"^\s*" + re.escape(actor.strip()) + r"(?![\w'’])",re.I) if (
+            isinstance(actor,str) and 1 <= len(actor.strip()) <= 100) else None
+        evidence_sentence = subject.sub("You",sentence,count=1) if subject else sentence
+        evidence_quote = subject.sub("You",quote,count=1) if subject else quote
         if not REPORTED.search(sentence):
             if (kind == "arrival" and location_label(target)
-                    and contains(quote, label_key(target)) and arrival_evidence(sentence)
+                    and contains(quote, label_key(target)) and arrival_evidence(evidence_sentence)
                     and not re.match(r"^(?:before|towards?|you|the party)\b", target.strip(), re.I)
-                    and (not DEPARTURE.search(quote) or PLAYER_MOVED.search(quote))):
+                    and (not DEPARTURE.search(evidence_quote) or PLAYER_MOVED.search(evidence_quote))):
                 accepted.update(movement=kind, destination=grounded_label(target, quote), movement_evidence=quote, offset=offset)
-            elif (kind == "departure" and PARTY_DEPARTURE.search(quote)
+            elif (kind == "departure" and PARTY_DEPARTURE.search(evidence_quote)
                   and not DIRECTIONS.search(sentence)
                   and not NEGATED.search(sentence)
                   and not re.search(r"\b(?:before|until|unless|without)\s+(?:you|the party)\s+"
@@ -192,7 +200,7 @@ def validate_scene(gm, metadata):
     return accepted
 
 
-SPEECH = re.compile(r"""(?<!\w)'(?:[^']|'(?=\w))*?'(?!\w)|"[^"]*"|“[^”]*”|‘[^’]*’""")
+SPEECH = re.compile(r"""(?<!\w)'(?:\\.|[^'\\]|(?<=\w)'(?=\w))*?'(?!\w)|"(?:\\.|[^"\\])*"|“[^”]*”|‘(?:[^’]|(?<=\w)’(?=\w))*?’(?!\w)""")
 PERSON_NAME = r"[A-Z][\w'’.-]*(?:[ \t]+[A-Z][\w'’.-]*){0,4}?"
 INTRO = re.compile(
     r"(?:^|[.!?;]\s+)(?i:(?:name['’]s|my name is|call me|i am|i['’]m|i go by|you can call me))"

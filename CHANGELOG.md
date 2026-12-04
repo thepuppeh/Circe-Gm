@@ -2,9 +2,64 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
-## Unreleased
+## v10.1.0-dev.9
 
-### v10.1.0-dev.8 checkpoint
+- Core merchant purchases, sales, stock limits and insufficient-funds handling passed the owner's native Foundry check. Use the merchant window for the verified workflow. Natural-language commerce remains experimental.
+
+- Add a native Foundry merchant window with Buy and Sell tabs, category filters, verified compendium links, quantity quotes and reauthorization before checkout.
+- Display PF2e prices in pp, gp, sp and cp and restore verified coin movements when a quoted trade fails before items move. Retain reconciliation for ambiguous partial writes.
+- Keep natural trade planning experimental. Independently verify the direction and commitment of a proposed sale or purchase and disregard a conflicting read only when verification rejects that read.
+- Refine new smith stock to exclude alchemical bombs and limit advanced weapons to established specializations or trade. Preserve existing opening manifests and actor inventories.
+
+- Provision established merchants on first commercial contact. Verify initial PF2e stock, recover interrupted creation safely, and persist the canonical Foundry actor link.
+- Organize newly generated merchants in region, settlement, and category Actor folders, with available public profile details and portraits.
+- Add the Windows Circe Control Panel with isolated profiles, bridge supervision, live logs, service checks, verified backups, and Smoke-test-only code updates.
+- Package the panel as a windowed Windows executable with a pink theme, custom icon, optional desktop shortcut, and external profiles shared with the development launcher.
+- Verify the bridge automatically on startup and restart, monitor process exits, and provide timestamped service checks on demand or on an opt-in schedule.
+- Select local Ollama embedding models per installation profile and report the last backend used in Check Health. Initialize optional LanceDB native libraries before serving requests to prevent Windows startup stalls.
+- Sequence mechanical attempts in the bridge and keep independent reads and dialogue when an operation cannot be verified. Price, stock and inventory reads never authorize transactions.
+- Use one authoritative action interpreter with separate narration, authoritative reads and validated operations. Keep operation proposals grounded in numbered source spans and verify native execution before dependent actions.
+- Record local request traces across interpretation, validation, narration and Foundry results.
+- Scope clarifications to their original action and scene. Preserve confirmed shop and NPC identities, and repair supported saved projections without changing transcripts.
+- Keep shop reads side-effect free. Prepare procedural stock through explicit market discovery or validated purchase handling.
+
+- Persist establishments separately from merchant NPCs and resolve the linked shopkeeper from the scene location.
+- Route shop dialogue, stock and price inquiries without executable-plan evidence. Validate repeated descriptions of a trade as one committed quantity before handing it to Foundry.
+
+- Persist scene location hierarchies and initialize settlement markets on confirmed arrival. Recover known enclosing settlements from saved scenes and campaign location facts.
+- Add the active GM's `(set settlement NAME)` command and show the hierarchy in `(scene status)`.
+- Bind invalid references in standalone movement proposals to their only source clause while retaining movement review and literal arrival validation.
+
+- Add persistent settlement market capacity, profession limits, and on-demand discovery of canonical shops through `(market)` and local merchant searches.
+- Generate seeded first-contact merchant inventories from validated PF2e compendium stock, bounded by local wealth, item level and rarity access. Keep live stock and prices on the existing Foundry actor.
+- Ground merchant narration in the local registry and live stock. Route availability and price claims through verified listings, and apply NPC attitude and recorded personality to trade terms.
+
+- Route ordinary Structured RP dialogue and gestures through whole-turn narration. Use numbered clauses or token spans to ground mixed mechanical plans without copying player text.
+- Remove the Foundry processing notification when the bridge response finishes or fails.
+
+- Review an active merchant exchange as a whole turn. Check the physical item's direction separately from the payment, and require corroboration before correcting a disputed transfer.
+- Show available heritage, pronouns, appearance, and worn equipment in the bound character report. Add an isolated Foundry merchant verification checklist.
+
+- Add persistent Automatic and Structured RP chat interpretation. Forward native emotes once, support quoted dialogue, and keep OOC commands and clarification answers separate.
+- Ground player identity and stable appearance in the bound Foundry sheet and an optional per-character description. Track worn equipment and conditions separately.
+- Quote live merchant stock directly, remember the last displayed item in the active conversation, and verify trade direction independently. A generated merchant can hand a committed purchase to native confirmation after stocking.
+- Preserve the original action and answers during clarification, and allow explicit abandonment without executing the pending action.
+
+- Plan long turns as a whole before recovering individual clauses. The planner can specify dependencies on earlier verified outcomes. Recovery clauses cannot introduce rolls, transfers, or movement.
+- Add optional inline action hints, a delayed Foundry processing notification, and distinct shop inquiries that leave player inventory unchanged.
+- Add story-only cancellation and retry plus presentation-only elaboration and shortening. Withdrawn narration remains in the private SQLite audit, and scene and retrieval views use the corrected transcript.
+- Provision persistent Foundry stock for established merchants in supported professions from installed PF2e compendium entries. Respect existing hostile attitudes and offer modest discounts to friendly characters.
+
+- Add an optional LanceDB semantic index of public event summaries. Foundry can switch between SQLite and LanceDB per world. SQLite governs every returned event and remains the source for facts, transcripts, identities, and corrections.
+- Backfill older events with local embeddings and refresh the disposable index after changes. Keep keyword and SQLite retrieval available during indexing or sidecar failures.
+- Add opt-in continuity review for ordinary narration and a configurable Ollama narration context window.
+- Add active-GM confirmation for native PF2e trade, loot, gifts, drops, equipment changes, consumables, and ammunition. Verify Foundry quantities and balances before recording a unique campaign receipt.
+- Add a world checkbox for narration review and `(retrieval status)` for backend and index diagnostics.
+- Route natural equipment and money questions to the live sheet. Activate owned, ready consumables through PF2e without a Medicine check or disturbing pending actions.
+- Retrieve accessible consumables with free hands outside combat. Apply verified native self-healing within the live HP maximum, disable repeat application on the roll card, and record HP and inventory in the confirmed receipt.
+- Interpret natural turns with a structured action catalogue. Validate ordered steps against campaign context and the live Foundry sheet, and continue only after supported outcomes. Keep explicit commands and internal receipts.
+
+## v10.1.0-dev.8 checkpoint
 
 - Bridge `10.1.0-dev.8`, Foundry module `9.5.0`.
 - Discover installed Ollama models and report loading and residency. Select narration, planning, and extraction per Foundry world. Retain the dev.7 defaults.

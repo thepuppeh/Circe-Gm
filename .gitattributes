@@ -1,0 +1,2 @@
+# Preserve upstream notice texts verbatim.
+/docs/third-party/*.txt -text -whitespace

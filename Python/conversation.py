@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Ground dialogue turns in the active scene without adjudicating actions."""
 import re
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Normalize grounded scene labels without discarding nested place names."""
 import re
 

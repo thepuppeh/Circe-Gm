@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Local, incremental Pathfinder PDF retrieval index. No network or model required."""
 import argparse
 import json

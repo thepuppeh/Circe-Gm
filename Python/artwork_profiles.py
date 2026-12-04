@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Persistent visual profiles and constrained artwork preferences."""
 import json
 import re

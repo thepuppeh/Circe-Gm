@@ -1,0 +1,10 @@
+.circe-merchant .window-content { overflow: auto; }
+.circe-merchant-content { display: grid; gap: .45rem; }
+.circe-merchant-content :is(h2, p) { margin: 0; }
+.circe-merchant-content :is(nav, .circe-merchant-filters) { display: flex; gap: .5rem; }
+.circe-merchant-content [aria-selected="true"] { font-weight: bold; border-bottom-width: 3px; }
+.circe-merchant-content table [hidden] { display: none; }
+.circe-merchant-content td:first-child { width: 39%; }
+.circe-merchant-content td input { min-width: 3.2rem; }
+.circe-merchant-content .circe-merchant-item { display: flex; align-items: center; gap: .4rem; }
+.circe-merchant-content .circe-merchant-item img { flex: 0 0 28px; object-fit: contain; }

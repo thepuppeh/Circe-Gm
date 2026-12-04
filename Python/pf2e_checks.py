@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Short-lived handoffs between the narrator and the bound Foundry actor."""
 import re
 import secrets

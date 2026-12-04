@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Campaign SQLite snapshots and offline, non-overwriting recovery."""
 import argparse
 import os

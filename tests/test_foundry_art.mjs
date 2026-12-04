@@ -1,9 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import * as inventory from "../Foundry/circe-pf2e-gm/inventory.mjs";
+import * as currency from "../Foundry/circe-pf2e-gm/currency.mjs";
+import * as stock from "../Foundry/circe-pf2e-gm/merchant-stock.mjs";
+import * as shop from "../Foundry/circe-pf2e-gm/merchant-window.mjs";
 
-const source = readFileSync(new URL("../Foundry/circe-pf2e-gm/circe-gm.mjs", import.meta.url), "utf8");
+const source = readFileSync(new URL("../Foundry/circe-pf2e-gm/circe-gm.mjs", import.meta.url), "utf8")
+    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock)\.mjs";\r?\n/gm, "");
 const actor = {getFlag: () => [], setFlag: async () => {}};
 
 function fixture(enabled=true, saved=new Map()) {
@@ -12,16 +18,18 @@ function fixture(enabled=true, saved=new Map()) {
     const settings = new Map();
     let ready;
     const context = vm.createContext({
+        ...inventory, ...currency, ...stock, ...shop,
         game: {world: {id:"test"}, user: {id:"gm"}, users: {activeGM:{id:"gm"}},
             settings: {get: (_module, key) => key === "automaticArtwork" ? enabled :
                 saved.get(key) ?? settings.get(key)?.default,
                 register: (_module, key, value) => settings.set(key, value)}},
-        Hooks: {once: (name, callback) => {
+        Hooks: {on:() => {},once: (name, callback) => {
             if (name === "init") callback();
             if (name === "ready") ready = callback;
         }},
         ui: {notifications: {info: text => notifications.push(text), warn: text => notifications.push(text)}},
-        AbortSignal, console, setTimeout: queueMicrotask,
+        AbortSignal, console, clearTimeout,
+        setTimeout: (callback, delay) => delay === 1800 ? setTimeout(callback, delay) : queueMicrotask(callback),
     });
     vm.runInContext(source, context);
     context.getActiveActor = () => actor;
@@ -32,6 +40,126 @@ function fixture(enabled=true, saved=new Map()) {
 
 const response = data => ({ok:true, status:200, json:async () => data});
 const job = "a".repeat(32);
+
+test("processing notification is removed on a reply or a failed request", async () => {
+    for (const failed of [false,true]) {
+        const {context} = fixture();
+        const notices = [], cleared = [];
+        context.setTimeout = callback => { callback(); return 17; };
+        context.clearTimeout = id => cleared.push(id);
+        context.ui.notifications.info = (_message,options) => {
+            assert.equal(options.permanent,true);
+            return {id:8};
+        };
+        context.ui.notifications.remove = notice => notices.push(notice.id);
+        context.fetch = async () => {
+            if (failed) throw new Error("offline");
+            return response({action:"reply",text:"The smith nods.",setting:true});
+        };
+        if (failed) await assert.rejects(context.sendToPython("gm","/me nods."),/Start python/);
+        else await context.sendToPython("gm","I nod.");
+        assert.deepEqual(notices,[8]);
+        assert.deepEqual(cleared,[17]);
+    }
+});
+
+test("merchant provisioning uses compendium stock once for a canonical identity", async () => {
+    const {context} = fixture();
+    const created = [];
+    const folders = [];
+    context.game.user.isGM = true;
+    context.game.actors = {contents:created,get:id=>created.find(actor=>actor.id===id)};
+    context.game.folders = {contents:folders};
+    const make = (_id,slug,type,level,rarity,coins) => ({
+        _id,type,name:slug,system:{slug,level:{value:level},traits:{rarity,value:[]}},
+        isOfType:label => label === "physical",isCurrency:coins === 100,
+        price:{value:{copperValue:coins},per:1},
+        toObject() { return {_id,system:structuredClone(this.system)}; },
+    });
+    const pack = [
+        make("stock","dagger","weapon",0,"common",20),
+        make("rare","rare-blade","weapon",0,"rare",25),
+        make("high","high-blade","weapon",4,"common",40),
+        make("coins","gold-pieces","treasure",0,"common",100),
+    ];
+    context.game.packs = new Map([["pf2e.equipment-srd", {
+        getIndex:async () => pack,
+        getDocument:async id => pack.find(item => item._id === id),
+    }]]);
+    context.CONFIG = {Folder:{documentClass:{create:async source=>{
+        const folder = {...source,id:"folder-" + (folders.length + 1)};
+        folders.push(folder);
+        return folder;
+    }}},Actor:{documentClass:{create:async source => {
+        const actor = {...source,isMerchant:true,id:"actor-" + (created.length + 1)};
+        created.push(actor);
+        return actor;
+    }}}};
+    const proposal = {npc:4,name:"Doria",profile:"smith",location:{region:"High Range",settlement:"Copper Ridge"},
+        publicProfile:{occupation:"Smith & trader",shop:"The Forge",secret:"Unpublished"},
+        portrait:"art/example/portraits/doria.png",generation:{
+        version:1,seed:"8123456789abcdef",specialization:"smith",context:{resources:"iron"},
+        stockBudgetCp:90,wealthGp:12,levelLimit:1,rarity:["common"],
+    }};
+    const [first,second] = await Promise.all([
+        context.provisionMerchant(proposal,"test"), context.provisionMerchant(proposal,"test"),
+    ]);
+    assert.equal(first,second);
+    assert.deepEqual(folders.map(folder=>folder.name),["High Range","Copper Ridge","Merchants"]);
+    assert.equal(folders[2].folder,folders[1].id);
+    assert.equal(first.folder,folders[2].id);
+    assert.equal(first.flags["circe-pf2e-gm"].npcIdentity.npc,4);
+    assert.equal(first.ownership.default,0);
+    assert.match(first.system.details.description,/&(?:amp|#38);/);
+    assert.equal(first.flags["circe-pf2e-gm"].publicProfile.secret,undefined);
+    assert.match(first.img,/doria\.png$/);
+    assert.equal(await context.provisionMerchant({...proposal,name:"Doria Stone"},"test"),first);
+    assert.ok(first.items[0].system.quantity >= 1 && first.items[0].system.quantity <= 4);
+    assert.equal(first.items[0]._id,undefined);
+    assert.deepEqual(Array.from(first.items,item => item.system.slug),["dagger","gold-pieces"]);
+    assert.equal(first.items[1].system.quantity,12);
+    const metadata = first.flags["circe-pf2e-gm"].merchantProfile;
+    assert.equal(metadata.seed,proposal.generation.seed);
+    assert.equal(metadata.initialLots[0].priceCp,20);
+    assert.equal(metadata.initialLots[0].quantity,first.items[0].system.quantity);
+    first.items[0].system.quantity = 0;
+    const later = await context.provisionMerchant({...proposal,actorId:first.id},"test");
+    assert.equal(later.items[0].system.quantity,0);
+    assert.equal(created.length,1);
+    const recovering = {...first,id:"actor-interrupted",items:[],flags:structuredClone(first.flags)};
+    recovering.flags["circe-pf2e-gm"].merchantIdentity = "test:5";
+    recovering.flags["circe-pf2e-gm"].provisionState = "pending";
+    recovering.createEmbeddedDocuments = async (_type,items)=>{
+        recovering.items.push(...items);
+        return items;
+    };
+    created.push(recovering);
+    const recovered = await context.provisionMerchant({...proposal,npc:5},"test");
+    assert.equal(recovered,recovering);
+    assert.equal(recovered.items.length,2);
+    assert.equal(created.length,2);
+});
+
+test("withdrawal clears dialogue and replaces only the linked narration card", async () => {
+    const {context, messages} = fixture();
+    const withdrawn = [];
+    const saved = [];
+    context.getActiveActor = () => ({
+        getFlag:() => [{player:"I rest.",gm:"It starts to rain."}],
+        setFlag:async (_namespace,key,data) => saved.push([key,JSON.stringify(data)]),
+    });
+    const message = (exchange,id) => ({
+        flags:{"circe-pf2e-gm":{exchange}},
+        update:async () => withdrawn.push(id),
+    });
+    context.game.messages = {contents:[message(job,"original"),message("b".repeat(32),"other")]};
+    context.fetch = async () => response({action:"reply",text:"Exchange withdrawn.",setting:true,
+        clear_dialogue:true,retired_exchange:job});
+    await context.sendToPython("gm","(cancel that)");
+    assert.deepEqual(withdrawn,["original"]);
+    assert.deepEqual(saved,[["dialogue","[]"]]);
+    assert.match(messages[0],/Exchange withdrawn/);
+});
 
 test("model roles are world settings and status works before binding an actor", async () => {
     const saved = new Map([["model_narration", "alternate:latest"]]);
@@ -71,6 +199,15 @@ test("model dropdowns preserve installed choices and flag an unavailable prefere
     assert.equal(select.value, "");
 });
 
+test("combat consumables defer to the native sheet without an inventory mutation", async () => {
+    const {context, messages} = fixture();
+    const bound={id:"hero",isOwner:true,getFlag:()=>({})};
+    context.game.combats=[{started:true,combatants:[{actor:bound}]}];
+    context.fetch=()=>{throw new Error("An in-combat use must not claim a transaction");};
+    await context.runInventoryCommand("http://test", "campaign", bound, {kind:"use",fields:["Healing Potion (Minor)"]});
+    assert.match(messages[0], /native|PF2e sheet/);
+});
+
 test("Circe releases the editor before gameplay and leaves native chat processing intact", async () => {
     const {context, ready} = fixture();
     const queued = [];
@@ -99,10 +236,128 @@ test("Circe releases the editor before gameplay and leaves native chat processin
     await gameplay;
 });
 
+test("structured mode leaves a native emote intact and forwards its content once", async () => {
+    const saved = new Map([["chatInterpretation","structured"]]);
+    const {context,ready,settings} = fixture(true,saved);
+    const queued = [], native = [], sent = [];
+    class ChatLog {
+        static CHAT_COMMANDS = {};
+        async processMessage(text) { native.push(text); return true; }
+    }
+    Object.assign(context.game.user,{isGM:true});
+    context.game.system = {id:"pf2e"};
+    context.game.modules = new Map();
+    context.foundry = {applications:{sidebar:{tabs:{ChatLog}}}};
+    context.setTimeout = callback => queued.push(callback);
+    context.sendToPython = (...args) => sent.push(args);
+    ready();
+    assert.equal(settings.get("chatInterpretation").default,"automatic");
+    const chat = new ChatLog();
+    const words = `grasps the rail, then says, "I'm ready."`;
+    await chat.processMessage("/me " + words);
+    assert.deepEqual(native,["/me " + words]);
+    await queued.shift()();
+    assert.deepEqual(sent,[["gm",words,null,true]]);
+    saved.set("chatInterpretation","automatic");
+    await chat.processMessage("/ic Another message");
+    assert.equal(queued.length,0);
+    assert.equal(native.length,2);
+});
+
+test("the sheet separates stable identity from equipped items and current conditions", () => {
+    const {context} = fixture();
+    const clothing = (name, carryType, isEquipped) => ({name,type:"equipment",isEquipped,
+        system:{equipped:{carryType},usage:{type:"worn"}}});
+    const bound = {
+        name:"Veyra",type:"character",system:{details:{gender:"woman",pronouns:"she/her",
+            biography:{appearance:"Brown eyes",public:"Sailor",private:"Hidden"}},attributes:{hp:{value:8,max:14}}},
+        items:{contents:[clothing("Travel coat","worn",true),clothing("Spare hat","stowed",false)]},
+        itemTypes:{ancestry:[{name:"Human"}],heritage:[{name:"Versatile"}],condition:[{name:"Frightened",active:true,system:{}}]},
+        getFlag:(_module,key) => key === "appearance" ? "Gray streak in black hair" : undefined,
+    };
+    const sheet = context.characterSheet(bound);
+    assert.equal(sheet.appearance,"Gray streak in black hair");
+    assert.equal(sheet.pronouns,"she/her");
+    assert.equal(sheet.ancestry,"Human");
+    assert.equal(sheet.heritage,"Versatile");
+    assert.equal(sheet.publicBiography,"Sailor");
+    assert.deepEqual(Array.from(sheet.worn),["Travel coat"]);
+    assert.equal(sheet.conditions[0].name,"Frightened");
+    assert.equal(JSON.stringify(sheet).includes("Hidden"),false);
+    bound.getFlag = () => undefined;
+    bound.system.details = {};
+    bound.items.contents = [];
+    assert.equal(context.characterSheet(bound).appearance,undefined);
+    assert.equal(context.characterSheet(bound).pronouns,undefined);
+    assert.equal(context.characterSheet(bound).worn.length,0);
+});
+
+test("a purchase that provisions a merchant first hands verified stock to native inventory", async () => {
+    const {context} = fixture();
+    const operations = [];
+    context.game.user.isGM = true;
+    context.provisionMerchant = async () => ({id:"created-merchant",inventory:{contents:[
+        {id:"new-dagger",name:"Dagger",slug:"dagger",quantity:6,price:{value:{copperValue:20}}},
+    ]}});
+    context.fetch = async () => response({action:"provision-merchant",merchant:{item:"a dagger",inclination:0},
+        purchase:{item:"a dagger",quantity:2},setting:true});
+    context.runInventoryCommand = async (_url,_campaign,_actor,command) => operations.push(JSON.stringify(command));
+    await context.sendToPython("gm","I buy two daggers.");
+    assert.deepEqual(operations,[JSON.stringify({kind:"buy",fields:["new-dagger","created-merchant","2"]})]);
+});
+
+test("first commercial contact confirms the link before quoting or selling", async () => {
+    const {context} = fixture();
+    const events = [];
+    context.game.user.isGM = true;
+    context.game.users = {activeGM:{id:context.game.user.id}};
+    context.provisionMerchant = async () => ({
+        id:"abcdefghijklmnop", name:"Avi", flags:{"circe-pf2e-gm":{linkPending:true}},
+        setFlag:async () => events.push("ready"),
+        inventory:{contents:[]},
+    });
+    context.fetch = async (_url, request) => {
+        const body = JSON.parse(request.body);
+        if (body.action === "merchant-link") {
+            assert.equal(body.seed,"1234567890abcdef");
+            assert.equal(body.merchant_id,"abcdefghijklmnop");
+            events.push("verified link");
+            return response({linked:true});
+        }
+        return response({action:"provision-merchant",merchant:{npc:7,generation:{seed:"1234567890abcdef"}},
+            sale:{itemId:"owned-item",quantity:2,priceCp:15},setting:true});
+    };
+    context.runInventoryCommand = async (_url,_campaign,_actor,command) => events.push(JSON.parse(JSON.stringify(command)));
+    await context.sendToPython("gm","I sell the two spare torches at your offer.");
+    assert.deepEqual(events,["verified link","ready",{kind:"sell",fields:["owned-item","abcdefghijklmnop","2","15 cp"]}]);
+});
+
+test("declining native inventory resumes independent answers without a receipt", async () => {
+    const {context} = fixture();
+    const sent = [];
+    context.runInventoryCommand = async () => undefined;
+    context.fetch = async (_url, request) => {
+        const body = JSON.parse(request.body);
+        sent.push(body);
+        if (body.action === "gm") return response({action:"inventory-command",command:{kind:"buy",fields:["rope"]},
+            continuation:"remaining",setting:true});
+        return response({action:"reply",text:"The gate closes at dusk.",setting:true});
+    };
+    await context.sendToPython("gm","I buy a rope. When does the gate close?");
+    assert.equal(sent.length,2);
+    assert.equal(sent[1].plan_id,"remaining");
+    assert.equal(sent[1].plan_failed,true);
+    assert.equal(sent[1].receipt_id,undefined);
+});
+
 test("manual checks accept one matching native roll and protect secret visibility", async () => {
     const {context, settings} = fixture();
     assert.equal(settings.get("rollHandling").scope, "world");
     assert.equal(settings.get("rollHandling").default, "confirm");
+    assert.equal(settings.get("retrievalBackend").scope, "world");
+    assert.equal(settings.get("retrievalBackend").default, "sqlite");
+    assert.ok(settings.get("retrievalBackend").choices.lancedb);
+    assert.equal(settings.get("narrationReview").default, false);
     const callbacks = new Map();
     context.Hooks.on = (name, callback) => callbacks.set(name, callback);
     context.Hooks.off = name => callbacks.delete(name);

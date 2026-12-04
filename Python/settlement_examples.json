@@ -1,0 +1,8 @@
+{
+  "gullbridge": {"kind": "settlement", "settlement": "Gullbridge", "region": "Tideward Coast", "settlement_type": "city"},
+  "pearl terrace": {"kind": "district", "settlement": "Gullbridge", "region": "Tideward Coast", "district": "Pearl Terrace"},
+  "low quays": {"kind": "district", "settlement": "Gullbridge", "region": "Tideward Coast", "district": "Low Quays"},
+  "highbarrow": {"kind": "settlement", "settlement": "Highbarrow", "region": "Tideward Coast", "settlement_type": "city"},
+  "wrenhold": {"kind": "settlement", "settlement": "Wrenhold", "region": "Tideward Coast", "settlement_type": "city"},
+  "rookhaven": {"kind": "settlement", "settlement": "Rookhaven", "region": "Tideward Coast", "settlement_type": "city"}
+}

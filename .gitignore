@@ -13,6 +13,8 @@ PDFs/
 *.pdf
 *.safetensors
 *.png
+!/ControlPanel/assets/circe.png
+!/docs/roadmap.png
 *.jpg
 *.jpeg
 *.webp
@@ -46,6 +48,9 @@ venv/
 /Player/
 /GM/
 vault/
+semantic-index/
+FoundryData/
+**/diagnostics/
 generated/
 outputs/
 *.gif
@@ -69,8 +74,10 @@ loras/
 *.zip
 *.7z
 *.bundle
+*.lnk
 
 # Credentials
+**/diagnostics/requests.jsonl*
 secrets/
 credentials/
 secrets.*
@@ -79,6 +86,22 @@ credentials.*
 *.pem
 *.pfx
 *.p12
+license.json
+licence.json
+license.key
+licence.key
+
+# Local copies from older flat-layout installations
+/campaign_memory.py
+/campaign_scene.py
+/circe_art.py
+/circe_bridge.py
+/lore_library.py
+/memory_backup.py
+/memory_evidence.py
+/memory_retrieval.py
+/pf2e_foundry.py
+/scene_protocol.py
 
 # Local deployment helper and IDE settings
 /Deploy-CirceAdapter.ps1

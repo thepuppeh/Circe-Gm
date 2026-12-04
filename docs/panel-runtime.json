@@ -1,0 +1,9 @@
+{
+  "name": "cpython-3.13.18+20261201-x86_64-pc-windows-msvc-install_only.tar.gz",
+  "digest": "sha256:f8d22ea1ca7274e0f48910911c0082b5b0562b1dd254d1aafa56887a2b4eee10",
+  "browser_download_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.13.18%2B20261201-x86_64-pc-windows-msvc-install_only.tar.gz",
+  "python": "3.13.18",
+  "openssl": "3.5.10",
+  "pyinstaller": "6.22.3",
+  "panel_sha256": "d3020ca34b07895c16e106a56c6af1f68779dbf9dfdbb6aa60eac5e68d174b07"
+}

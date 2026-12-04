@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Isolated optional LanceDB benchmark. Requires numpy, psutil, pyarrow and LanceDB."""
 import argparse
 import hashlib

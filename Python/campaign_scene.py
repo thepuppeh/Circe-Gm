@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Durable, deterministic scene projection from saved campaign exchanges."""
 import re
 import json
@@ -9,6 +10,9 @@ from memory_retrieval import setting_int
 from scene_protocol import (BLOCKED_TRAVERSAL, DIRECTIONS, PARTY_DEPARTURE, SPEECH, arrival_evidence,
                             corroborate_scene, exact_offset, validate_scene)
 from conversation import REFERENCE, conversation_topic, dialogue as player_dialogue, parting
+from location_hierarchy import LEVELS, classify, hierarchy, settlement_record
+from merchant_profiles import ensure_settlement, establishment_at
+import request_trace
 
 
 SCHEMA = """
@@ -83,6 +87,7 @@ REVEALED_ROOM = re.compile(
     r"((?:the|an?) (?:[\w'-]+ ){0,8}(?:room|suite|chamber)\b[^.!?;]*)", re.I
 )
 FLOOR_LABEL = re.compile(r"\bfloor\b", re.I)
+FLOOR_LEVEL = re.compile(r"\b(?:ground|lower|upper|first|second|third|fourth|top|basement|\d+(?:st|nd|rd|th)?) floor\b|\bfloor \d+\b", re.I)
 INTRODUCTION = re.compile(r"^[\"“]\s*(?:my name is|(?:the )?name['’]s|i am|i['’]m|call me)\s+", re.I)
 INTRO_TAG = re.compile(r"^\s*[,]?\s*(?:he|she|they|the [\w -]+?)\s+introduc\w+\s+"
                        r"(?:himself|herself|themself|themselves)\b", re.I)
@@ -133,6 +138,7 @@ class SceneUpdate:
     destination: str = ""
     evidence: str = ""
     offset: int = 0
+    description: str = ""
 
 
 def sentences(text):
@@ -190,6 +196,11 @@ def movement_allowed(player, opening):
         or INQUIRY.search(player) or player_dialogue(player)))
 
 
+def projected_movement_allowed(player, opening, signal):
+    planned = (signal or {}).get("planned_movement")
+    return planned if type(planned) is bool else movement_allowed(player, opening)
+
+
 class SceneStore:
     def __init__(self, connect):
         self.connect = connect
@@ -204,8 +215,18 @@ class SceneStore:
                         SELECT 1 FROM campaign_scene_updates u WHERE u.turn_id=started_turn AND u.movement='departure'
                     )
                 """)
+            if "place" not in {row["name"] for row in db.execute("PRAGMA table_info(campaign_scenes)")}:
+                db.execute("ALTER TABLE campaign_scenes ADD COLUMN place TEXT")
+            if "location_description" not in {row["name"] for row in db.execute("PRAGMA table_info(campaign_scenes)")}:
+                db.execute("ALTER TABLE campaign_scenes ADD COLUMN location_description TEXT NOT NULL DEFAULT ''")
+            if "speaker_id" not in {row["name"] for row in db.execute("PRAGMA table_info(campaign_scene_focus)")}:
+                db.execute("ALTER TABLE campaign_scene_focus ADD COLUMN speaker_id INTEGER REFERENCES entities(id) ON DELETE SET NULL")
             for scene in db.execute("SELECT campaign,last_turn FROM campaign_scenes WHERE ended_turn IS NULL").fetchall():
+                self.repair_saved_anchor(db, scene["campaign"])
                 self.reconcile(db, scene["campaign"], scene["last_turn"], startup=True)
+                active = self.active(db,scene["campaign"])
+                if active and active["place"] is None:
+                    self.store_place(db,scene["campaign"],active["id"],self.scene_place(db,active))
 
     def labels(self, db, campaign):
         rows = db.execute("""
@@ -302,7 +323,7 @@ class SceneStore:
         intent = self.location_label(intent, catalog)
         if signal and signal.get("movement_denied"):
             return SceneUpdate(intent, "blocked")
-        if not movement_allowed(player, opening):
+        if not projected_movement_allowed(player, opening, signal):
             return SceneUpdate(intent)
         anchor = re.split(r"['’]s\s+", place_key(intent))[-1] if intent else ""
         outcomes = []
@@ -377,13 +398,17 @@ class SceneStore:
         signal = validate_scene(gm, stored)
         if stored.get("movement_denied"):
             signal["movement_denied"] = True
+        if type(stored.get("planned_movement")) is bool:
+            signal["planned_movement"] = stored["planned_movement"]
         opening = self.movement_context(db, turn)["opening"]
         update = self.update(player, gm, catalog, observations, signal, opening=opening)
         if update.movement == "arrival" and signal.get("movement") == "arrival" and update.offset > signal["offset"]:
             floor = signal["destination"]
-            if FLOOR_LABEL.search(floor) and not FLOOR_LABEL.search(update.destination):
+            if FLOOR_LEVEL.search(floor) and not FLOOR_LABEL.search(update.destination):
                 room = clean_location_label(f"{update.destination} on {floor}") or update.destination
                 update = SceneUpdate(update.intent, "arrival", self.location_label(room, catalog), update.evidence, update.offset)
+        if update.movement == "arrival":
+            update = self.anchor_arrival(db, turn, player, gm, update, stored, catalog)
         db.execute("""
             INSERT INTO campaign_scene_updates VALUES(?,?,?,?,?,?,?) ON CONFLICT(turn_id) DO UPDATE SET
                 intent=excluded.intent,movement=excluded.movement,destination=excluded.destination,
@@ -391,6 +416,66 @@ class SceneStore:
         """, (turn, update.intent, update.movement, update.destination, update.evidence, update.offset,
               json.dumps(observations, ensure_ascii=False)))
         return update, observations
+
+    def anchor_arrival(self, db, turn, player, gm, update, signal, catalog):
+        campaign = db.execute("SELECT campaign FROM turns WHERE id=?", (turn,)).fetchone()[0]
+        scene = self.active(db, campaign)
+        place = self.scene_place(db, scene)
+        target = signal.get("planned_destination") or update.intent
+        destination = update.destination
+        if any(row[2] == "location" for row in catalog.get(destination.casefold(), ())):
+            return update
+        is_surface = FLOOR_LABEL.search(destination) and not FLOOR_LEVEL.search(destination)
+        place_type = classify(destination, {})
+        if not is_surface and (place_type or not place or place_key(destination) == place_key(target)
+                               or not re.search(r"\bonto\b", update.evidence, re.I)):
+            return update
+        # A fragment with no place type or grounding cannot displace an established parent.
+        descriptions = [sentence for sentence in sentences(gm) if trusted(gm, sentence)]
+        shops = db.execute("SELECT name FROM establishments WHERE campaign=?", (campaign,)).fetchall()
+        names = {row["name"] for row in shops if (contains(player, place_key(row["name"]))
+                 or place_key(target) == place_key(row["name"]))
+                 and any(contains(sentence, place_key(row["name"])) for sentence in descriptions)}
+        if len(names) == 1:
+            anchor = names.pop()
+        elif target and any(contains(sentence, place_key(target)) for sentence in descriptions):
+            anchor = self.location_label(target, catalog)
+        else:
+            anchor = place.get("room") or place.get("building") or (scene["location"] if scene else "")
+            if anchor and FLOOR_LABEL.search(anchor) and not FLOOR_LEVEL.search(anchor):
+                anchor = place.get("building") or place.get("district") or place.get("settlement", "")
+        request_trace.log("location_anchor", proposed=destination, canonical=anchor, turn=turn)
+        if not anchor:
+            return SceneUpdate(update.intent, description=destination)
+        return SceneUpdate(update.intent, "arrival", anchor, update.evidence, update.offset, destination)
+
+    def repair_saved_anchor(self, db, campaign):
+        scene = self.active(db, campaign)
+        if not scene or not scene["location"] or scene["in_transit"]:
+            return
+        # A long visit can have an arrival older than the ordinary reconciliation window.
+        row = db.execute("""SELECT t.player,t.gm,u.* FROM campaign_scene_updates u
+                          JOIN turns t ON t.id=u.turn_id
+                          WHERE t.id=? AND t.campaign=? AND u.movement='arrival' AND u.destination=?""",
+                         (scene["started_turn"],campaign,scene["location"])).fetchone()
+        if not row or not trusted(row["gm"], row["evidence"]):
+            return
+        catalog = self.labels(db,campaign)
+        update = self.anchor_arrival(db,row["turn_id"],row["player"],row["gm"],
+            SceneUpdate(row["intent"],row["movement"],row["destination"],row["evidence"],row["gm_offset"]),
+            self.signal(db,row["turn_id"]) or {},catalog)
+        if not update.description or not update.destination or update.destination == scene["location"]:
+            return
+        prior = self.scene_place(db,scene)
+        prior = {key:value for key,value in prior.items() if place_key(value) != place_key(update.description)}
+        db.execute("UPDATE campaign_scenes SET location=?,location_description=? WHERE id=?",
+                   (update.destination,update.description,scene["id"]))
+        db.execute("UPDATE campaign_scene_updates SET destination=? WHERE turn_id=?",
+                   (update.destination,row["turn_id"]))
+        self.store_place(db,campaign,scene["id"],self.arrived_place(db,campaign,update.destination,prior))
+        member = db.execute("SELECT step FROM campaign_scene_turns WHERE turn_id=?",(row["turn_id"],)).fetchone()
+        if member:
+            self.project_focus(db,scene["id"],row["turn_id"],member["step"])
 
     @staticmethod
     def signal(db, turn_id):
@@ -407,16 +492,31 @@ class SceneStore:
 
     @staticmethod
     def save_signal(db, turn_id, gm, metadata, *, foreground=False):
-        accepted = validate_scene(gm, metadata)
-        recovered = corroborate_scene(gm, accepted) if foreground else {}
-        signal = {**(SceneStore.signal(db, turn_id) or {}), **accepted, **recovered}
         proposed = metadata if isinstance(metadata, dict) else {}
+        accepted = validate_scene(gm,proposed)
+        recovered = corroborate_scene(gm,accepted) if foreground else {}
+        target = proposed.get("_planned_destination")
+        if (foreground and proposed.get("_planned_movement") is True and not accepted.get("movement")
+                and not recovered.get("movement") and isinstance(target,str) and clean_location_label(target)):
+            for sentence in sentences(gm):
+                literal = validate_scene(gm,{"movement":"arrival","destination":target,"movement_evidence":sentence,
+                                              "_player_actor":proposed.get("_player_actor")})
+                if literal.get("movement") == "arrival":
+                    recovered.update(literal)
+                    break
+        signal = {**(SceneStore.signal(db, turn_id) or {}), **accepted, **recovered}
+        if isinstance(proposed.get("_player_actor"),str):
+            signal["_player_actor"] = proposed["_player_actor"]
         context = SceneStore.movement_context(db, turn_id)
         if proposed.get("_verified_movement_failure") is True or signal.get("movement_denied"):
             for key in ("movement", "destination", "movement_evidence", "offset"):
                 signal.pop(key, None)
             signal["movement_denied"] = True
-        permitted = movement_allowed(context["player"], context["opening"])
+        if type(proposed.get("_planned_movement")) is bool:
+            signal["planned_movement"] = proposed["_planned_movement"]
+        if isinstance(target, str) and clean_location_label(target):
+            signal["planned_destination"] = clean_location_label(target)
+        permitted = projected_movement_allowed(context["player"], context["opening"], signal)
         if not permitted:
             for key in ("movement", "destination", "movement_evidence", "offset"):
                 signal.pop(key, None)
@@ -435,6 +535,8 @@ class SceneStore:
                 "turn": turn_id, "field": field, "proposed": value, "decision": decision,
                 "recovered": recovered.get(field), "signal": signal.get(field),
             }), flush=True)
+            request_trace.log("scene_validation", turn=turn_id, field=field, proposed=value,
+                              decision=decision, accepted=signal.get(field))
         db.execute("INSERT OR REPLACE INTO campaign_scene_signals VALUES(?,?)",
                    (turn_id, json.dumps(signal, ensure_ascii=False)))
         return signal
@@ -443,12 +545,33 @@ class SceneStore:
         signal = self.signal(db, turn_id)
         if not signal or "conversation" not in signal:
             return
+        scene = db.execute("SELECT * FROM campaign_scenes WHERE id=?", (scene_id,)).fetchone()
+        speaker = signal["speaker"]
+        catalog = self.labels(db, scene["campaign"])
+        identities = {row[:2] for row in catalog.get(speaker.casefold(), ()) if row[2] == "npc"}
+        if speaker and not identities:
+            shop = establishment_at(db, scene["campaign"], {"location": scene["location"],
+                                    "place": self.scene_place(db, scene), "in_transit": scene["in_transit"]})
+            gm = db.execute("SELECT gm FROM turns WHERE id=?", (turn_id,)).fetchone()[0]
+            offset = exact_offset(gm, signal["conversation_evidence"])
+            nearby = gm[offset:offset + 550] if offset is not None else ""
+            greetings = [match for match in SPEECH.finditer(nearby) if shop
+                         and contains(match[0], place_key(shop["name"]))
+                         and re.match(r"\s*[,—-]?\s*(?:he|she|they)\b", nearby[match.end():], re.I)]
+            if shop and greetings:
+                staff = db.execute("SELECT name FROM entities WHERE id=?", (shop["npc"],)).fetchone()
+                identities.add((shop["npc"], staff["name"]))
+        speaker_id, speaker = next(iter(identities)) if len(identities) == 1 else (None, speaker)
+        existing = db.execute("SELECT speaker_id FROM campaign_scene_focus WHERE scene_id=?", (scene_id,)).fetchone()
+        if speaker and speaker_id is None and existing and existing["speaker_id"] is not None:
+            # Keep the canonical speaker until a verified departure, ending, or another identified speaker.
+            return
         db.execute("""
-            INSERT INTO campaign_scene_focus VALUES(?,?,?,?,?)
+            INSERT INTO campaign_scene_focus(scene_id,turn_id,step,speaker,evidence,speaker_id) VALUES(?,?,?,?,?,?)
             ON CONFLICT(scene_id) DO UPDATE SET turn_id=excluded.turn_id,step=excluded.step,
-                speaker=excluded.speaker,evidence=excluded.evidence
+                speaker=excluded.speaker,evidence=excluded.evidence,speaker_id=excluded.speaker_id
             WHERE excluded.turn_id>=campaign_scene_focus.turn_id
-        """, (scene_id, turn_id, step, signal["speaker"], signal["conversation_evidence"]))
+        """, (scene_id, turn_id, step, speaker, signal["conversation_evidence"], speaker_id))
 
     @staticmethod
     def transition(scene, update):
@@ -459,13 +582,65 @@ class SceneStore:
     def active(self, db, campaign):
         return db.execute("SELECT * FROM campaign_scenes WHERE campaign=? AND ended_turn IS NULL", (campaign,)).fetchone()
 
+    def scene_place(self, db, scene):
+        if not scene or scene["in_transit"]:
+            return {}
+        if scene["place"] is not None:
+            return json.loads(scene["place"])
+        rows = db.execute("""SELECT location,in_transit,place FROM campaign_scenes
+                           WHERE campaign=? AND id<=? ORDER BY id DESC LIMIT 128""",(scene["campaign"],scene["id"])).fetchall()
+        place = {}
+        for row in reversed(rows):
+            place = {} if row["in_transit"] else (json.loads(row["place"]) if row["place"] is not None else
+                                                  hierarchy(db,scene["campaign"],row["location"],place))
+        return place
+
+    def store_place(self, db, campaign, scene_id, place):
+        db.execute("UPDATE campaign_scenes SET place=? WHERE id=?",(json.dumps(place),scene_id))
+        if place.get("settlement"):
+            identity, facts = settlement_record(db,campaign,place["settlement"])
+            ensure_settlement(db,campaign,identity,facts)
+
+    def arrived_place(self, db, campaign, destination, prior):
+        place = hierarchy(db,campaign,destination,prior)
+        shop = establishment_at(db,campaign,{"location":destination,"place":place or prior})
+        if shop and place_key(destination) in {place_key(shop["name"]), place_key(shop["location"])}:
+            place = {level: (place.get(level) or prior.get(level)) for level in LEVELS[:3]
+                     if place.get(level) or prior.get(level)}
+            place["building"] = shop["name"]
+        return place
+
+    def set_settlement(self, campaign, label):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            scene = self.active(db,campaign)
+            if scene and scene["in_transit"]:
+                return None
+            if not scene:
+                turn = db.execute("SELECT coalesce(max(id),0) FROM turns WHERE campaign=?",(campaign,)).fetchone()[0]
+                scene = db.execute("""INSERT INTO campaign_scenes(campaign,started_turn,last_turn)
+                                      VALUES(?,?,?) RETURNING *""",(campaign,turn,turn)).fetchone()
+            _, facts = settlement_record(db,campaign,label)
+            prior = self.scene_place(db,scene)
+            place = prior if place_key(prior.get("settlement","")) == place_key(facts["settlement"]) else {}
+            place["settlement"] = facts["settlement"]
+            if facts.get("region"):
+                place["region"] = facts["region"]
+            self.store_place(db,campaign,scene["id"],place)
+            return place
+
     def start(self, db, campaign, turn_id, update, previous=None):
+        prior = self.scene_place(db,previous)
         if previous:
             db.execute("UPDATE campaign_scenes SET ended_turn=? WHERE id=?", (turn_id, previous["id"]))
-        return db.execute("""
-            INSERT INTO campaign_scenes(campaign,location,started_turn,last_turn,in_transit)
-            VALUES(?,?,?,?,?) RETURNING *
-        """, (campaign, update.destination, turn_id, turn_id, int(update.movement == "departure"))).fetchone()
+        scene = db.execute("""
+            INSERT INTO campaign_scenes(campaign,location,started_turn,last_turn,in_transit,location_description)
+            VALUES(?,?,?,?,?,?) RETURNING *
+        """, (campaign, update.destination, turn_id, turn_id, int(update.movement == "departure"),
+              update.description)).fetchone()
+        place = {} if scene["in_transit"] else self.arrived_place(db,campaign,scene["location"],prior)
+        self.store_place(db,campaign,scene["id"],place)
+        return self.active(db,campaign)
 
     def record(self, db, campaign, turn_id, player, gm, metadata=None):
         if OOC.fullmatch(player):
@@ -479,7 +654,7 @@ class SceneStore:
         previous = []
         if not scene and movement.movement not in {"arrival", "departure"}:
             previous = [row for row in db.execute("""
-                SELECT id,player,gm FROM turns WHERE campaign=? AND id<?
+                SELECT id,player,gm FROM turns WHERE campaign=? AND id<? AND gm<>''
                 ORDER BY id DESC LIMIT 4
             """, (campaign, turn_id)) if not OOC.fullmatch(row["player"])]
             for index, row in enumerate(previous):
@@ -501,7 +676,9 @@ class SceneStore:
             self.actors(db, scene["id"], ident, pos, action, narration[offset:], catalog)
             if not conversation_ended(action):
                 self.project_focus(db, scene["id"], ident, pos)
-        db.execute("UPDATE campaign_scenes SET last_turn=?,step=? WHERE id=?", (turn_id, pos, scene["id"]))
+        db.execute("""UPDATE campaign_scenes SET last_turn=?,step=?,
+                      location_description=coalesce(nullif(?,''),location_description) WHERE id=?""",
+                   (turn_id, pos, movement.description, scene["id"]))
         self.events(db, campaign, scene["id"], turn_id, gm)
 
     def actors(self, db, scene_id, turn_id, step, player, gm, catalog, observations=()):
@@ -513,7 +690,7 @@ class SceneStore:
                 WHERE scene_id=? AND last_turn<=?
             """, (turn_id, scene_id, turn_id))
             db.execute("""
-                UPDATE campaign_scene_focus SET speaker='',turn_id=?,step=?
+                UPDATE campaign_scene_focus SET speaker='',speaker_id=NULL,turn_id=?,step=?
                 WHERE scene_id=? AND turn_id<=?
             """, (turn_id, step, scene_id, turn_id))
         for sentence in sentences(player):
@@ -615,7 +792,7 @@ class SceneStore:
             """, (scene_id, entity, present, turn_id, conversation))
             if not present:
                 db.execute("""
-                    UPDATE campaign_scene_focus SET speaker='',turn_id=?,step=?
+                    UPDATE campaign_scene_focus SET speaker='',speaker_id=NULL,turn_id=?,step=?
                     WHERE scene_id=? AND turn_id<=?
                     AND speaker=(SELECT name FROM entities WHERE id=?) COLLATE NOCASE
                 """, (turn_id, step, scene_id, turn_id, entity))
@@ -655,7 +832,13 @@ class SceneStore:
             return
         catalog = self.labels(db, campaign)
         if scene["location"]:
-            db.execute("UPDATE campaign_scenes SET location=? WHERE id=?", (self.location_label(scene["location"], catalog), scene["id"]))
+            label = self.location_label(scene["location"],catalog)
+            db.execute("UPDATE campaign_scenes SET location=? WHERE id=?", (label, scene["id"]))
+            if not scene["in_transit"]:
+                prior = self.scene_place(db,scene)
+                recovered = hierarchy(db,campaign,label,prior)
+                if recovered and (not prior.get("settlement") or recovered.get("settlement") == prior.get("settlement")):
+                    self.store_place(db,campaign,scene["id"],{**prior,**recovered})
         rows = db.execute("""
             SELECT t.id,t.player,t.gm,m.gm_offset,m.step
             FROM campaign_scene_turns m JOIN turns t ON t.id=m.turn_id
@@ -667,8 +850,14 @@ class SceneStore:
             if self.transition(scene, update):
                 old_id = scene["id"]
                 if row["step"] == 1:
-                    db.execute("UPDATE campaign_scenes SET location=?,in_transit=? WHERE id=?",
-                               (update.destination, int(update.movement == "departure"), old_id))
+                    previous = db.execute("SELECT * FROM campaign_scenes WHERE campaign=? AND id<? ORDER BY id DESC LIMIT 1",
+                                          (campaign,old_id)).fetchone()
+                    db.execute("UPDATE campaign_scenes SET location=?,in_transit=?,location_description=? WHERE id=?",
+                               (update.destination, int(update.movement == "departure"), update.description, old_id))
+                    place = ({} if update.movement == "departure" else
+                             self.arrived_place(db,campaign,update.destination,self.scene_place(db,previous)))
+                    self.store_place(db,campaign,old_id,place)
+                    scene = self.active(db,campaign)
                     db.execute("DELETE FROM campaign_scene_actors WHERE scene_id=?", (old_id,))
                     db.execute("DELETE FROM campaign_scene_focus WHERE scene_id=?", (old_id,))
                 else:
@@ -704,6 +893,20 @@ class SceneStore:
             scene = self.active(db, campaign)
             if not scene:
                 return None
+            place = self.scene_place(db,scene)
+            shop = establishment_at(db,campaign,{"location":scene["location"],"place":place,
+                                                 "in_transit":scene["in_transit"]})
+            catalog = self.labels(db,campaign)
+            path = []
+            place_ids = {}
+            for level in LEVELS:
+                label = place.get(level)
+                if label:
+                    path.append(place_key(label))
+                    matches = {row[0] for row in catalog.get(label.casefold(), ()) if row[2] == "location"}
+                    place_ids[level] = (f"establishment:{shop['id']}" if shop and level == "building"
+                                        else f"location:{matches.pop()}" if len(matches) == 1
+                                        else "place:" + "/".join(path))
             idle = setting_int("CIRCE_SCENE_CONVERSATION_TURNS", 6, 1, 50)
             actors = db.execute("""
                 SELECT a.entity_id,e.name,a.conversation_step FROM campaign_scene_actors a
@@ -730,14 +933,24 @@ class SceneStore:
             """, (campaign, scene["id"], 16 - len(current_events))).fetchall() if len(current_events) < 16 else [])
         participants = [row["name"] for row in actors if row["conversation_step"] is not None
                         and row["conversation_step"] > scene["step"] - idle]
+        actor_ids = [row["entity_id"] for row in actors]
+        actor_names = [row["name"] for row in actors]
+        speaker_id = next((row["entity_id"] for row in actors if participants == [row["name"]]), None)
         if focus and not any(row["conversation_step"] is not None and row["conversation_step"] > focus["step"]
                              for row in actors):
             participants = [focus["speaker"]] if focus["speaker"] and focus["step"] > scene["step"] - idle else []
+            speaker_id = focus["speaker_id"] if participants else None
+            if speaker_id and speaker_id not in actor_ids:
+                actor_ids.append(speaker_id)
+                actor_names.extend(participants)
         history = [{"player": row["player"][:1200], "gm": row["gm"][:1800]} for row in reversed(history)]
         return {
             "id": scene["id"], "location": scene["location"], "started_turn": scene["started_turn"],
             "in_transit": bool(scene["in_transit"]),
-            "actor_ids": [row["entity_id"] for row in actors], "actors": [row["name"] for row in actors],
+            "last_turn": scene["last_turn"], "step": scene["step"],
+            "place":place, "place_ids":place_ids, "establishment_id":shop["id"] if shop else None,
+            "location_description": scene["location_description"],
+            "actor_ids": actor_ids, "actors": actor_names, "speaker_id": speaker_id,
             "conversation": participants,
             "conversation_topic": conversation_topic(history, participants[0], (
                 row["name"] for row in actors if row["name"] != participants[0])) if len(participants) == 1 else "",
@@ -747,6 +960,8 @@ class SceneStore:
 
 
 def merge_actor(db, source, target):
+    db.execute("""UPDATE campaign_scene_focus SET speaker_id=?,speaker=(SELECT name FROM entities WHERE id=?)
+                  WHERE speaker_id=?""", (target, target, source))
     rows = db.execute("SELECT * FROM campaign_scene_actors WHERE entity_id=?", (source,)).fetchall()
     for row in rows:
         db.execute("""

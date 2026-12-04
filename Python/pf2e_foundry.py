@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Pathfinder 2e mechanics at the existing Foundry bridge boundary."""
 import json
 import re
@@ -17,6 +18,45 @@ STATUS_QUERY = re.compile(
     r"\s*(?:how (?:many (?:minor )?(?:healing )?potions|much (?:hp|health)) do I have(?: left)?|"
     r"check my (?:hp|health|(?:healing )?potions)|what(?:'s| is) my (?:hp|health))[.?]?\s*", re.I
 )
+INVENTORY_QUERY = re.compile(
+    r"(?:\(\s*(?:my )?inventory\s*\)|"
+    r"(?:i\s+(?:check|inspect|review|view|look (?:at|through)|take stock of)(?:\s+|$)|show me\s+)"
+    r"(?:my\s+|what\s+)?(?:inventory|equipment|gear|possessions|holdings|belongings|money|coins|"
+    r"currency|purse|wallet|supplies|items)(?:\s+(?:and|or)\s+(?:my\s+)?"
+    r"(?:inventory|equipment|gear|possessions|money|coins|currency|supplies|items))*"
+    r"(?:\s+(?:i\s+(?:currently\s+)?(?:possess|own|have(?:\s+on\s+me)?|carry)|on\s+me))?|"
+    r"what (?:am i carrying|do i (?:currently )?(?:own|have on me))|"
+    r"do i have [^.!?]+ (?:in my (?:inventory|pack)|on me)|"
+    r"(?:what|how much) (?:equipment|gear|money|currency|coin|gold) do i (?:currently )?(?:have|own|carry))"
+    r"[.!?]?", re.I,
+)
+ITEM_ACTIVATION = re.compile(
+    r"I\s+(?:(?:try|attempt)\s+to\s+)?(?:activate|use|drink|quaff|consume|eat|swallow|apply)\s+"
+    r"(?:(?:a|an|the|my|one)\s+)?(?P<item>[^.!?,;\n]+?)(?:\s+(?:on|to) myself)?[.!]?", re.I,
+)
+CONSUMABLE_KIND = re.compile(
+    r"\b(?:potions?|elixirs?|mutagens?|antidotes?|antiplagues?|poultices?|scrolls?|wands?|talismans?|"
+    r"oils?|alchemical food)\b", re.I,
+)
+ITEM_ACTION_TAIL = re.compile(r"\b(?:and|then|while|before|after|on|to|with|if|unless|when|would|could)\b", re.I)
+
+
+def item_name_key(text):
+    return sorted(word for word in re.findall(r"[^\W_]+", text.casefold()) if word not in {"a", "an", "the", "my", "of"})
+
+
+def inventory_activation(text, character):
+    action = ITEM_ACTIVATION.fullmatch(text)
+    if not action:
+        return None
+    name = action["item"].strip()
+    sheet = character if isinstance(character, dict) else {}
+    known = any(isinstance(item, dict) and item.get("type") == "consumable"
+                and isinstance(item.get("name"), str) and item_name_key(item["name"]) == item_name_key(name)
+                for item in (sheet.get("inventory") or []))
+    if known or (CONSUMABLE_KIND.search(name) and not ITEM_ACTION_TAIL.search(name)):
+        return name
+    return None
 PREREQUISITE_REQUEST = re.compile(
     r"\bask\s+(?P<npc>[\w'-]+(?:\s+[\w'-]+){0,3}?)\s+to\s+(?:make an exception and\s+)?"
     r"(?:let (?:me|us) (?:through|in|enter|pass)|grant (?:me |us )?(?:entry|access))\s+"
@@ -125,6 +165,22 @@ Hypothetical questions are not actual actions or changes to state.
             and all(type(data.get(key)) is int for key in ("hp", "maxHp", "potions"))
         )
 
+    def inventory_action(self, text, data):
+        if INVENTORY_QUERY.fullmatch(text):
+            if data.get("inventoryActions") is True:
+                return {"action":"inventory-status", "setting":True}
+            return {"action":"reply", "setting":True, "text":self.character_command(text, data)
+                    or "No live Foundry inventory was supplied."}
+        item = inventory_activation(text, data.get("character"))
+        if item is not None:
+            if data.get("inventoryActions") is True:
+                return {"action":"inventory-use", "item":item, "setting":True}
+            if "_roll" not in data and DRINK_POTION.fullmatch(text):
+                return {"action":"drink"}
+            return {"action":"reply", "setting":True,
+                    "text":"Activate the consumable from the native Foundry inventory."}
+        return None
+
     def character_command(self, text, data):
         character = data.get("character")
         if not isinstance(character, dict):
@@ -145,7 +201,7 @@ Hypothetical questions are not actual actions or changes to state.
                 f"Inventory: {len(character.get('inventory',[]))} entries; Feats: {len(character.get('feats',[]))}; Spells: {len(character.get('spells',[]))}",
             ]
             return "\n".join(lines)
-        if re.fullmatch(r"\(\s*(?:my )?inventory\s*\)",text,re.I):
+        if INVENTORY_QUERY.fullmatch(text):
             items = character.get("inventory",[])
             coins = character.get("currency") or {}
             lines = [f"✓ {character.get('name')}'s live inventory"]
@@ -192,7 +248,7 @@ Hypothetical questions are not actual actions or changes to state.
             return character_state
         selected = {}
         character_state["live_foundry_sheet"] = selected
-        priority = ("name", "level", "class", "ancestry", "heritage", "hp", "ac")
+        priority = ("name", "level", "class", "ancestry", "heritage", "gender", "pronouns", "appearance", "worn", "conditions", "hp", "ac")
         scores = {
             key: len(terms.intersection(event_terms(key + " " + json.dumps(value, ensure_ascii=False), limit=None)))
             for key, value in sheet.items()
@@ -228,26 +284,31 @@ Hypothetical questions are not actual actions or changes to state.
     def character_prompt(self, character_state):
         context = "\n\nCURRENT CHARACTER STATE (authoritative):\n" + json.dumps(character_state,ensure_ascii=False)
         context += "\nThe live Foundry sheet overrides all past descriptions and guesses about the player character. Do not invent missing character details. The old potion tester is not the player character. Use actual stats, equipment, ancestry, class, skills and spells when relevant."
+        context += ("\nUse appearance as the supplied stable description. Worn items and active conditions are current observations. "
+                    "HP does not describe visible injuries. Carrying an item does not mean wearing it. The public biography can inform "
+                    "continuity, though NPCs know only what they can observe or have learned. Use supplied pronouns without inference. "
+                    "Do not invent player speech, emotions, decisions, clothes or injuries. Observable details can inform contextually appropriate NPC reactions.")
         return context
 
     def mechanical_reply(self, text, chat, data=None, scene=None):
-        if DRINK_POTION.fullmatch(text):
+        data = data or {}
+        structured = data.get("_planned_check")
+        if not structured and DRINK_POTION.fullmatch(text):
             return {"action": "drink"}
-        if STATUS_QUERY.fullmatch(text):
+        if not structured and STATUS_QUERY.fullmatch(text):
             return {"action": "status"}
         relevant_scene = " ".join(turn.get("gm", "") for turn in (scene or {}).get("history", [])[-2:])
         disclosure_resisted = re.search(
             r"\b(?:refus\w* to (?:tell|disclose|reveal)|cannot (?:tell|disclose|reveal)|"
             r"forbidden to (?:tell|disclose|reveal)|(?:permit|office|location) (?:is|remains) (?:secret|confidential))\b",
             relevant_scene, re.I)
-        if (ROUTINE.fullmatch(text) or (public_procedure_question(text) and not disclosure_resisted)) and not re.search(
+        if not structured and (ROUTINE.fullmatch(text) or (public_procedure_question(text) and not disclosure_resisted)) and not re.search(
             r"\b(?:and|but|then|while|if|threaten|bribe|force|secret|forged|fake)\b", text, re.I
         ):
             return None
-        if BARE_RETRY.fullmatch(text):
+        if not structured and BARE_RETRY.fullmatch(text):
             return {"action": "reply", "setting": True,
                     "text": "What are you attempting again, and how are you approaching it?"}
-        data = data or {}
         statistics = check_statistics(data)
         attempt = text if data.get("_pending_question") else attempted_clause(text)
         approach = social_intent(attempt)
@@ -261,8 +322,9 @@ Hypothetical questions are not actual actions or changes to state.
             "evidence": {"type": "string", "maxLength": 200},
             "question": {"type": "string", "maxLength": 180},
             "blocker": {"type": "string", "enum": ["missing_context", "opposed", "unsupported", "authority"]}}
-        plan = climb_plan(attempt, scene)
-        planner = "climb" if plan else "ollama"
+        climb = climb_plan(attempt, scene)
+        plan = {"action":"check", **structured} if structured else climb
+        planner = "structured turn" if structured else "climb" if plan else "ollama"
         if plan and plan["action"] == "unrelated":
             return {"action":"reply","setting":True,"_unrelated":True,
                     "text":data.get("_pending_question", "What obstacle are you trying to climb?")}
@@ -292,8 +354,10 @@ Hypothetical questions are not actual actions or changes to state.
                 "conversation and hypotheticals. When an utterance has several parts, isolate the action actually "
                 "attempted and leave its other questions and asides for narration. Jokes, flirting, sarcasm, "
                 "rhetorical questions and speculation alone do not constitute an attempt. A social check requires "
-                "a concrete attempt to change someone's mind or behavior with an uncertain result. Distinguish a physical "
-                "approach from a verbal one. Asking for public information, directions, or the normal process "
+                "a concrete attempt to change someone's mind or behavior with an uncertain result. Distinguish a "
+                "consumable activation from a skill action. Using a healing potion does not require Medicine. "
+                "Treat Wounds, Battle Medicine, and Administer First Aid are separate actions. "
+                "Distinguish a physical approach from a verbal one. Asking for public information, directions, or the normal process "
                 "for obtaining permission is ordinary conversation. Consider a check only when the established "
                 "scene supplies meaningful resistance or the player tries to obtain a concession. "
                 "A quoted reply or follow-up can address the current speaker without naming them. "
@@ -393,6 +457,9 @@ Hypothetical questions are not actual actions or changes to state.
             return {**explain("clarification_required", question), "_clarification": True}
         if action == "check":
             statistic = statistic_slug(plan.get("statistic"))
+            item_attempt = ITEM_ACTIVATION.fullmatch(attempt)
+            if statistic == "medicine" and item_attempt and CONSUMABLE_KIND.search(item_attempt["item"]):
+                return explain("wrong_mechanic_for_consumable", "Consumable activation uses the native Foundry item. No Medicine check was made.")
             if approach and (not statistic or statistic in SOCIAL_APPROACHES):
                 statistic = approach
             elif statistic in ("deception", "intimidation"):
@@ -429,7 +496,7 @@ Hypothetical questions are not actual actions or changes to state.
                 phrase = plan.get(key)
                 if isinstance(phrase, str) and phrase.strip() and phrase.strip().casefold() in text.casefold():
                     check[key] = phrase.strip()[:120]
-            if planner == "climb":
+            if planner == "climb" or (structured and statistic == "athletics" and climb and climb["action"] == "check"):
                 check["roll_option"] = "action:climb"
             return {"action": "check", "check": check}
         if action != "reply":

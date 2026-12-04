@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Reversible transcript corrections and invalidation of turn-derived memory."""
 import json
 import re
@@ -10,6 +11,10 @@ CREATE TABLE IF NOT EXISTS campaign_corrections (
     snapshot TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     undone TEXT, retired_text TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS campaign_correction_turn ON campaign_corrections(campaign,turn_id,id);
+CREATE TABLE IF NOT EXISTS campaign_exchanges (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id), exchange_id TEXT NOT NULL,
+    actor_uuid TEXT NOT NULL, player_input TEXT NOT NULL, mechanical INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS campaign_exchange_group ON campaign_exchanges(exchange_id,turn_id);
 """
 
 DERIVED = {
@@ -30,6 +35,65 @@ class CampaignCorrections:
             db.executescript(SCHEMA)
             if "retired_text" not in {row["name"] for row in db.execute("PRAGMA table_info(campaign_corrections)")}:
                 db.execute("ALTER TABLE campaign_corrections ADD COLUMN retired_text TEXT NOT NULL DEFAULT ''")
+
+    def previous_exchange(self, campaign, actor, *, cancel=False):
+        with self.memory.lock:
+            with self.memory.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.create_function("circe_fold", 1, str.casefold, deterministic=True)
+                latest = db.execute("""
+                    SELECT t.id,t.gm,x.* FROM turns t LEFT JOIN campaign_exchanges x ON x.turn_id=t.id
+                    WHERE t.campaign=? AND (t.player<>'' OR t.gm<>'') ORDER BY t.id DESC LIMIT 1
+                """, (campaign,)).fetchone()
+                if not latest or not actor or latest["actor_uuid"] != actor:
+                    return None, "There is no latest tracked exchange for this character. Earlier turns can be reviewed by turn ID."
+                rows = db.execute("""
+                    SELECT t.id,t.gm,x.mechanical FROM turns t JOIN campaign_exchanges x ON x.turn_id=t.id
+                    WHERE t.campaign=? AND x.exchange_id=? AND t.gm<>'' ORDER BY t.id
+                """, (campaign, latest["exchange_id"])).fetchall()
+                original = {"player":latest["player_input"],"gm":"\n\n".join(row["gm"] for row in rows),
+                            "exchange":latest["exchange_id"]}
+                if not cancel:
+                    return original, ""
+                intervening = db.execute("""
+                    SELECT 1 FROM turns t LEFT JOIN campaign_exchanges x ON t.id=x.turn_id
+                    WHERE t.campaign=? AND t.id>=? AND (t.player<>'' OR t.gm<>'')
+                      AND x.exchange_id IS NOT ? LIMIT 1
+                """, (campaign,rows[0]["id"],latest["exchange_id"])).fetchone()
+                claim = db.execute("SELECT 1 FROM inventory_transaction_claims WHERE campaign=?", (campaign,)).fetchone()
+                if any(row["mechanical"] for row in rows) or intervening or claim:
+                    return None, "This exchange includes mechanics or intervening changes. Review it in Foundry before changing the campaign record."
+                original["corrections"] = []
+                for row in reversed(rows):
+                    self.edit(db, campaign, "delete", f"#{row['id']}", "Player exchange cancellation")
+                    original["corrections"].append(db.execute(
+                        "SELECT max(id) FROM campaign_corrections WHERE campaign=? AND turn_id=?",
+                        (campaign,row["id"])).fetchone()[0])
+                self.rebuild_scene(db, campaign)
+            self.memory.last_route.pop(campaign, None)
+            try:
+                self.memory.export(campaign)
+            except OSError as error:
+                return original, f"The exchange was cancelled. Obsidian export is pending: {error}"
+        return original, "The exchange was cancelled and the preceding scene restored."
+
+    def restore_failed_retry(self, campaign, corrections):
+        with self.memory.lock:
+            with self.memory.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                latest = db.execute("SELECT turn_id FROM campaign_corrections WHERE campaign=? AND id=?",
+                                    (campaign,corrections[0])).fetchone()
+                if not latest or db.execute("""
+                    SELECT 1 FROM turns WHERE campaign=? AND id>? AND (player<>'' OR gm<>'') LIMIT 1
+                """, (campaign,latest["turn_id"])).fetchone():
+                    raise ValueError("A newer exchange has changed the campaign.")
+                for correction in reversed(corrections):
+                    restored, message = self.undo(db, campaign, correction)
+                    if not restored:
+                        raise ValueError(message)
+                self.rebuild_scene(db, campaign)
+            self.memory.last_route.pop(campaign, None)
+            self.memory.export(campaign)
 
     def retired_passages(self, campaign):
         with self.memory.connect() as db:

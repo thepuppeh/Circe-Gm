@@ -1,13 +1,46 @@
 CIRCE GM - WINDOWS SETUP AND UPDATES
 
+First download and setup
+
+1. Extract the Circe release ZIP into a folder you can write to, such as
+   Documents/Circe. Install 64-bit Python, Foundry VTT with a valid licence,
+   the Pathfinder 2e system and Ollama separately. Use a disposable PF2e world
+   until the setup works. Ollama can use CPU or GPU. Model size determines
+   memory needs. ComfyUI artwork is optional and generally benefits from a GPU.
+2. Open Foundry's user-data folder and put the circe-pf2e-gm module folder from
+   this download under Data/modules. Restart Foundry, open the test PF2e world
+   as GM and enable Circe PF2e GM in Manage Modules. Bind the actor with /circe bind CHARACTER NAME as GM.
+3. Open Circe Control Panel.exe, or run Start-Circe-Control-Panel.bat with
+   Python and Tcl/Tk installed. Select Smoke-test and open Profiles. Choose
+   the Python executable for the bridge, the download's Python folder and
+   the installed Foundry module folder under Data/modules. Select your test
+   installation root, a campaign storage folder and a rulebook PDF folder.
+   Choose a vault with Player and GM export folders if you use Obsidian.
+   Use separate, writable data folders for any Live profile.
+4. Save the profile, start Ollama and click Start in the panel. In Foundry,
+   open Configure Ollama models and select installed narrator, planner and
+   extraction models. Start with a model your system can run reliably.
+   Private custom models are optional. Set EmbeddingGemma in the profile and
+   choose LanceDB in Foundry only if you installed those optional dependencies.
+5. The PDF library can start empty. In Profiles, point PDFs to a directory
+   containing your own legally obtained rulebooks, and install PyMuPDF into
+   the bridge's Python environment. Restart the bridge after changing paths.
+   If a service fails, use Check Health and look at the first console error.
+   See CONTROL-PANEL.md for Start, Stop, Restart and the executable build.
+6. For a known shop, open the Merchant window using the storefront button
+   in Token Controls. Use Buy or
+   Sell, select an item and quantity, review the verified price, then confirm.
+   Natural-language trading is experimental.
+
+
 Prepare a separate test installation
 
 1. Use Python 3.10 or later. Copy the complete Python directory from one
    Circe revision into a separate test installation. Keep your source
    checkout, test files and active campaign installation in separate folders.
 2. Run Ollama locally on port 11434 with the model names circe-rp (narration)
-   and qwen3:8b (memory extraction) available. Circe's custom circe-rp model
-   definition and weights are supplied separately from this repository.
+   and qwen3:8b (planning and memory extraction) if installed. You can choose
+   other installed models in Foundry. Circe does not ship private model weights.
 3. For optional PDF search, install PyMuPDF in the Python environment used
    by the bridge (python -m pip install pymupdf). Use PDFs you can access
    locally. For optional art, run ComfyUI on port 8188 with the configured
@@ -70,6 +103,43 @@ the batch size and waits briefly before retrying on a later retrieval. In
 the meantime it can use cached vectors and keywords. Use (memory route) to
 check cache reuse and embedding request status on a test vault.
 
+Optional LanceDB retrieval
+
+  In the test bridge's Python environment, install the tested optional package
+  with python -m pip install lancedb==0.41.0. Choose an installed local Ollama
+  embedding model in Control Panel > Profiles, or set CIRCE_EMBED_MODEL for a
+  manual launch. Restart the bridge after changing models. In Foundry's Circe GM world settings,
+  choose LanceDB semantic index under Memory retrieval backend. SQLite is the
+  default and works without the package. Changes take effect on the next turn.
+  The first request schedules historical indexing. Later requests use SQLite
+  when the derived index or embeddings are unavailable. Public event summaries
+  supply index vectors. Private hooks and correction logs are excluded.
+
+  The semantic-index folder under the campaign memory directory is disposable.
+  To rebuild it, stop the test bridge, move that folder aside, restart, and
+  send a request from a world with LanceDB selected. Keep the SQLite database
+  when backing up, restoring, or switching backends.
+
+  CIRCE_NARRATION_CONTEXT_TOKENS   Ordinary narration context window (8192).
+  CIRCE_NARRATION_REVIEW           Optional continuity review (0 off, 1 on).
+  CIRCE_ACTION_THINKING            Enable thinking for the configured planner when supported (0 off, 1 on).
+
+  The Foundry world checkbox Review narration for continuity takes precedence
+  when the client reports it. Use (retrieval status) to inspect the active
+  world preference and LanceDB index health.
+
+  To test inventory, bind a PF2e player character in the separate test world.
+  At an established merchant, ask to browse for the native Merchant window.
+  Reopen it with the storefront button in Foundry Token Controls. Use Buy or
+  Sell to choose several units of one item and inspect the PF2e price before
+  confirming. The active GM runs the local transaction. Use
+  MERCHANT-SMOKE-TEST.md for testing stock, change, and stale quotes.
+  Create a PF2e Loot actor set to Merchant, drag in stock from the equipment
+  compendium, and give both actors test coins. Create a separate PF2e Loot
+  actor set to Loot to test looting or dropping. Confirm transactions from the
+  active GM session and check both sheets. See README.md for commands and
+  recovery of interrupted transactions.
+
 Optional retrieval budgets, in serialized characters:
 
   CIRCE_MEMORY_CONTEXT_CHARS   Campaign entities, events and hooks (6500).
@@ -102,8 +172,28 @@ machine that also hosts an active campaign.
 Verify a test installation
 
 - Open http://127.0.0.1:38765/health and check the reported bridge version
-  against the source in use. The v10.1.0-dev.8 checkpoint reports bridge
-  10.1.0-dev.8 and uses Foundry module 9.5.0.
+  against the source in use. The v10.1.0-dev.9 checkpoint reports bridge
+  10.1.0-dev.9 and uses Foundry module 9.6.0.
+  In the Circe world settings, choose Chat Interpretation Mode. Automatic
+  keeps natural free-form RP. Structured RP uses native /me, /emote, /ic
+  and quoted dialogue for roleplay. Unquoted text is out of character
+  unless it answers a pending clarification. Ordinary Foundry slash
+  commands keep their native behavior.
+  Set a bound character's appearance with /circe appearance DESCRIPTION.
+  Use /circe appearance clear to return to the sheet's description.
+  For procedural merchant stock, test with the active Foundry GM and the
+  installed PF2e Equipment compendium. Circe resolves stock from that pack
+  and saves it to a native Merchant actor. An existing linked actor is
+  reused. Test purchases in a disposable world before updating a campaign.
+  Story-only (cancel that) and (retry) use the campaign correction audit.
+  (market) lists discovered shops and eligible professions in an established
+  settlement. (market smith) discovers or retrieves a smith when available.
+  Keep the PF2e Equipment compendium available, including its Gold Pieces
+  entry. Generated stock belongs to the native Merchant actor. Explicit GM
+  restocking should update that actor in Foundry. Reopening its shop does not
+  reset stock or currency.
+  For exchanges involving mechanics, reconcile the live Foundry documents
+  before using transcript correction tools.
 - In the test world, bind a disposable actor with /circe bind <actor name>.
   Try (character sheet), (my inventory), (memory status), and a narrated turn.
 - Open Configure Ollama models in Circe GM's world settings. Select installed
@@ -186,6 +276,18 @@ If an automatic job fails or times out, play can continue and (render NAME)
 can explicitly retry the portrait.
 
 SQLite snapshots and offline recovery
+
+On Windows, Circe Control Panel.exe opens the optional desktop panel without a
+console. Start-Circe-Control-Panel.bat remains available for development.
+Use separate Smoke-test and Live profiles. The panel can start and stop its
+own bridge, monitor local services, verify SQLite backups, and update a
+dedicated Smoke-test installation. See CONTROL-PANEL.md for configuration.
+
+The bridge's private request trace is stored in diagnostics\requests.jsonl
+beside the SQLite database. It records player text, campaign context, model
+decisions and verified outcomes. Set CIRCE_REQUEST_TRACE_FILE to another
+writable file or to off to disable persistence. The current trace rotates at
+about 8 MiB and retains one older copy. Keep both files out of shared exports.
 
 The bridge writes a consistent SQLite snapshot before migration on the
 first start each day. (memory backups) reports available daily snapshots.

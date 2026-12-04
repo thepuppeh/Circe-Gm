@@ -1,10 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import {executeInventory, inventoryReceipt, inventorySnapshot, parseInventoryCommand, planInventory} from "./inventory.mjs";
+import {formatCurrency, merchandisePrice} from "./currency.mjs";
+import {merchantWindowClass} from "./merchant-window.mjs";
+import {eligibleMerchandise} from "./merchant-stock.mjs";
+
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.5.0";
+const MODULE_VERSION = "9.6.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
 const POTION_NAME = "Healing Potion (Minor)";
 let busy = false;
+let shopWindow;
+const displayedMerchandise = new Map();
 const AI_MODEL_SETTINGS = {
     narration: {name:"Narration model", default:"circe-rp"},
     planner: {name:"Action planning model", default:"qwen3:8b"},
@@ -29,6 +37,14 @@ const ARTWORK_SETTINGS = {
 };
 
 Hooks.once("init", () => {
+    game.keybindings?.register(MODULE_ID,"merchantWindow",{
+        name:"Open the current Circe shop", editable:[{key:"KeyM",modifiers:["Shift"]}],
+        onDown:() => {
+            if (game.user.id !== game.users.activeGM?.id) return false;
+            void runCommand(reopenShop);
+            return true;
+        },
+    });
     game.settings.register(MODULE_ID, "playerActorId", {
         name: "Circe player actor",
         scope: "world",
@@ -37,6 +53,19 @@ Hooks.once("init", () => {
         default: "",
     });
     game.settings.register(MODULE_ID,"directChat",{name:"Direct Circe chat",scope:"world",config:true,type:Boolean,default:true});
+    game.settings.register(MODULE_ID,"chatInterpretation",{
+        name:"Chat Interpretation Mode",scope:"world",config:true,type:String,default:"automatic",
+        choices:{automatic:"Automatic",structured:"Structured RP"},
+    });
+    game.settings.register(MODULE_ID, "retrievalBackend", {
+        name:"Memory retrieval backend", scope:"world", config:true, type:String, default:"sqlite",
+        choices:{sqlite:"SQLite", lancedb:"LanceDB semantic index"},
+        hint:"LanceDB uses a local derived event index. Circe uses SQLite while the index is unavailable.",
+    });
+    game.settings.register(MODULE_ID, "narrationReview", {
+        name:"Review narration for continuity", hint:"Check grounded narration for continuity conflicts before posting.",
+        scope:"world", config:true, type:Boolean, default:false,
+    });
     game.settings.register(MODULE_ID, "rollHandling", {
         name: "Roll Handling", scope: "world", config: true, type: String, default: "confirm",
         choices: {automatic: "Automatic", confirm: "Confirm", manual: "Manual"},
@@ -186,6 +215,7 @@ function registerModelMenu() {
 }
 
 Hooks.once("ready", () => {
+    guardConsumableRolls();
     if (game.system.id !== "pf2e" || !game.user.isGM) return;
     if (game.modules.get(LEGACY_MODULE_ID)?.active) {
         ui.notifications.error("Disable the old Circe test module before enabling Circe GM to prevent duplicate replies.");
@@ -216,7 +246,14 @@ Hooks.once("ready", () => {
                 return;
             }
             if (/^\/|^\[\[/.test(text)) {
-                return originalProcessMessage.call(this,text,...args);
+                const nativeRP = /^\/(?:me|emote|ic)\s+([\s\S]+)$/i.exec(text);
+                const result = await originalProcessMessage.call(this,text,...args);
+                if (result !== false && nativeRP && game.settings.get(MODULE_ID,"directChat") &&
+                    game.settings.get(MODULE_ID,"chatInterpretation") === "structured" &&
+                    game.users.activeGM?.id === game.user.id) {
+                    queueCirceChat(() => sendToPython("gm",nativeRP[1],null,true));
+                }
+                return result;
             }
             if (!text || !game.settings.get(MODULE_ID,"directChat") || game.users.activeGM?.id !== game.user.id) {
                 return originalProcessMessage.call(this,message,...args);
@@ -253,6 +290,22 @@ Hooks.once("ready", () => {
         rgx: /^\/circe\s+(?:character|sheet)\s*$/i,
         async fn() {
             await runCommand(reportCharacter);
+            return false;
+        },
+    };
+    CHAT_COMMANDS[MODULE_ID + "-appearance"] = {
+        rgx: /^\/circe\s+appearance(?:\s+([\s\S]+))?$/i,
+        async fn(_command,match) {
+            await runCommand(async () => {
+                const actor = getActiveActor();
+                if (!match[1]) {
+                    await say(formatChat(actor.getFlag(MODULE_ID,"appearance") || "No custom appearance recorded."),actor);
+                    return;
+                }
+                await actor.setFlag(MODULE_ID,"appearance",
+                    match[1].trim().toLowerCase() === "clear" ? "" : match[1].trim().slice(0,1200));
+                ui.notifications.info("Character appearance updated.");
+            });
             return false;
         },
     };
@@ -299,6 +352,27 @@ Hooks.once("ready", () => {
     };
 });
 
+function guardConsumableRolls() {
+    const locked = message => Boolean(message?.flags?.[MODULE_ID]?.consumableRoll);
+    const hideButtons = (message, html) => {
+        const element = html?.querySelectorAll ? html : html?.[0];
+        if (locked(message)) element?.querySelectorAll(".damage-application, [data-action='applyDamage']").forEach(button => button.remove());
+    };
+    Hooks.on?.("renderChatMessageHTML", hideButtons);
+    Hooks.on?.("renderChatMessage", hideButtons);
+    const prototype = ui.chat?.constructor?.prototype;
+    const original = prototype?._getEntryContextOptions;
+    if (typeof original !== "function") return;
+    prototype._getEntryContextOptions = function(...args) {
+        return original.apply(this,args).map(option => {
+            if (!/^PF2E\.DamageButton\.(Full|Half|Double|Triple|Healing)Context$/.test(option.label)) return option;
+            const isLocked = element => locked(game.messages.get(element.dataset.messageId));
+            return {...option, visible:element => !isLocked(element) && option.visible(element),
+                onClick:(event,element) => {if (!isLocked(element)) return option.onClick(event,element);}};
+        });
+    };
+}
+
 function queueCirceChat(command) {
     // Foundry clears the submitting editor after processMessage returns.
     // A roll or chat document can rerender that editor while a command waits.
@@ -327,7 +401,7 @@ function chatInputText(message) {
 
 async function runCommand(command) {
     if (game.users.activeGM?.id !== game.user.id) {
-        ui.notifications.warn("Run the potion test from the active GM session.");
+        ui.notifications.warn("Run Circe actions from the active GM session.");
         return;
     }
     if (busy) {
@@ -549,10 +623,11 @@ function namesOf(actor,type) {
 function characterSheet(actor) {
     const sys = actor.system, details = sys.details ?? {}, attr = sys.attributes ?? {};
     const items = actor.items.contents ?? Array.from(actor.items);
-    const inventory = items.filter(i => ["armor","backpack","consumable","equipment","shield","treasure","weapon","kit"].includes(i.type)).slice(0,120).map(i => ({
-        name: i.name, type: i.type, quantity: number(i.quantity ?? i.system.quantity) ?? 1,
+    const inventory = items.filter(i => ["ammo","armor","backpack","consumable","equipment","shield","treasure","weapon","kit"].includes(i.type)).slice(0,120).map(i => ({
+        id: i.id, name: i.name, type: i.type, quantity: number(i.quantity ?? i.system.quantity) ?? 1,
         carry: scalar(i.system.equipped?.carryType), invested: scalar(i.system.equipped?.invested),
         category: scalar(i.system.category), uses: number(i.system.uses?.value),
+        priceCp: number(i.price?.value?.copperValue), pricePer: number(i.price?.per),
     }));
     const coins = actor.inventory?.coins;
     const currency = coins ? Object.fromEntries(["pp","gp","sp","cp"].map(k => [k,number(coins[k]) ?? 0])) : undefined;
@@ -572,6 +647,11 @@ function characterSheet(actor) {
         cantrip: Boolean(spell.isCantrip), focus: Boolean(spell.isFocusSpell),
     }));
     const activeConditions = (actor.itemTypes.condition ?? []).filter(i => i.active !== false).map(i => ({name:i.name,value:number(i.badge?.value ?? i.system.value?.value)}));
+    const biography = details.biography ?? {};
+    const prose = value => typeof value === "string" ? chatInputText(value).slice(0,1200) : undefined;
+    const worn = items.filter(item => item.system.equipped?.carryType === "worn" &&
+        (item.type === "armor" && item.isEquipped || ["clothing","worn"].includes(item.system.usage?.type) && item.isEquipped))
+        .map(item => item.name).slice(0,24);
     const hp = attr.hp ?? {};
     return {
         name: actor.name, type: actor.type, level: number(actor.level ?? details.level?.value),
@@ -579,6 +659,10 @@ function characterSheet(actor) {
         background: namesOf(actor,"background")[0], class: namesOf(actor,"class")[0],
         deity: namesOf(actor,"deity")[0], gender: scalar(details.gender), age: scalar(details.age),
         ethnicity: scalar(details.ethnicity), nationality: scalar(details.nationality),
+        pronouns: scalar(details.pronouns),
+        appearance: prose(actor.getFlag?.(MODULE_ID,"appearance")) || prose(biography.appearance ?? details.appearance),
+        publicBiography: prose(biography.public),
+        worn,
         attributes: attributesOf(actor), ac: number(attr.ac?.value), perception: statInfo(nativeStatistic(actor,"perception")),
         hp: {current:number(hp.value),max:number(hp.max),temp:number(hp.temp),voidHealing:scalar(hp.negativeHealing)},
         speeds: {land:number(attr.speed?.total ?? attr.speed?.value),other:(attr.speed?.otherSpeeds ?? []).map(s=>({type:s.type,value:number(s.total ?? s.value)}))},
@@ -604,6 +688,10 @@ async function reportCharacter() {
     const text = [
         "✓ Connected to " + c.name,
         "Level " + c.level + " " + (c.ancestry ?? "") + " " + (c.class ?? ""),
+        ...(c.heritage ? ["Heritage: " + c.heritage] : []),
+        ...(c.pronouns ? ["Pronouns: " + c.pronouns] : []),
+        ...(c.appearance ? ["Appearance: " + c.appearance] : []),
+        ...(c.worn.length ? ["Wearing: " + c.worn.join(", ")] : []),
         "HP: " + c.hp.current + "/" + c.hp.max + " | AC: " + c.ac,
         stats,
         "Inventory: " + c.inventory.length + " item entries | Spells: " + c.spells.length + " | Feats: " + c.feats.length,
@@ -765,41 +853,575 @@ async function watchPortrait(url, campaign, snapshot, jobId, actor, manual=false
     }
 }
 
-async function sendToPython(action, text) {
+async function inventoryBridgeRequest(url, campaign, actor, id, action, receipt, traceParent) {
+    const response = await fetch(url,{method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({...testerSnapshot(actor), campaign, actor_uuid:actor.uuid,
+            action, transaction_id:id, receipt, trace_parent:traceParent}), signal:AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error("Circe could not contact the inventory ledger.");
+    return response.json();
+}
+
+function reportNativeOutcome(url, campaign, actor, traceParent, kind, result) {
+    if (!traceParent) return;
+    void fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({...testerSnapshot(actor),campaign,actor_uuid:actor.uuid,action:"native-outcome",
+            trace_parent:traceParent,kind,result}),signal:AbortSignal.timeout(5000)}).catch(() => {});
+}
+
+async function postInventoryReceipt(url, campaign, actor, id, entry, traceParent) {
+    try {
+        const answer = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-receipt",entry.receipt,traceParent);
+        if (answer?.recorded) return answer.text;
+    } catch (error) {
+        console.warn("Circe inventory receipt was not delivered", error);
+    }
+    return `Foundry confirmed the transaction. To sync the campaign record, use (receipt ${id}).`;
+}
+
+async function runInventoryCommand(url, campaign, actor, command, traceParent) {
+    try {
+        const receipt = await applyInventoryCommand(url,campaign,actor,command,traceParent);
+        reportNativeOutcome(url,campaign,actor,traceParent,command.kind,
+            typeof receipt === "string" ? `Foundry verified receipt ${receipt}` : "No verified receipt was returned.");
+        return receipt;
+    } catch (error) {
+        reportNativeOutcome(url,campaign,actor,traceParent,command.kind,error.message);
+        throw error;
+    }
+}
+
+async function applyInventoryCommand(url, campaign, actor, command, traceParent) {
+    if (game.user.id !== game.users.activeGM?.id || !actor.isOwner) throw new Error("The active GM must confirm inventory changes.");
+    const {kind, fields} = command;
+    const journal = actor.getFlag(MODULE_ID, "inventoryJournal") ?? {};
+    if (kind === "receipt" || kind === "inventory-resolve") {
+        const id = fields[0];
+        if (fields.length !== 1 || !/^[a-z0-9-]{16,64}$/i.test(id)) throw new Error("Supply a known transaction ID.");
+        const entry = journal[id];
+        if (kind === "receipt") {
+            if (entry?.state !== "completed") throw new Error("No completed Foundry receipt has that ID.");
+            return say(formatChat(await postInventoryReceipt(url,campaign,actor,id,entry)), actor);
+        }
+        if ((!entry || ["pending", "review", "failed"].includes(entry.state)) &&
+            await foundry.applications.api.DialogV2.confirm({window:{title:"Reconcile inventory transaction"},
+                content:"<p>Confirm only after checking and reconciling both Foundry inventories and coin balances. This closes the interrupted request without reapplying it.</p>", rejectClose:false})) {
+            const result = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-close");
+            if (!result.closed) throw new Error("The open request belongs to a different character.");
+            await actor.setFlag(MODULE_ID, "inventoryJournal", {...journal, [id]:{...entry,state:"acknowledged"}});
+        }
+        return;
+    }
+    if (kind === "use" && game.combats?.some(combat => combat.started &&
+        combat.combatants.some(combatant => combatant.actor?.id === actor.id))) {
+        return say("Activate the item from the PF2e sheet in combat to handle the action cost.", actor);
+    }
+    const interrupted = Object.keys(journal).find(id => ["pending", "review"].includes(journal[id].state));
+    if (interrupted) throw new Error(`Reconcile Foundry inventory first, then use (inventory-resolve ${interrupted}).`);
+    const plan = planInventory(actor, command, game.actors.contents);
+    const before = inventorySnapshot(plan);
+    const receipt = inventoryReceipt(plan);
+    if (command.expectedPrice !== undefined && receipt.price_cp !== command.expectedPrice) {
+        throw new Error("The displayed price is out of date. Review the refreshed quote.");
+    }
+    const item = `${receipt.quantity} × ${receipt.item}`;
+    const hp = before[0].hp;
+    const details = [kind, item, receipt.source, receipt.target, receipt.replaced, receipt.price_cp ? formatCurrency(receipt.price_cp) : "",
+        hp ? `Current HP ${hp.value}/${hp.max}` : ""].filter(Boolean).join(" · ");
+    if (!await foundry.applications.api.DialogV2.confirm({window:{title:"Confirm PF2e inventory action"},
+        content:`<p>${escapeChat(details)}</p>`, rejectClose:false})) return say("The inventory action was declined.", actor);
+    if (command.authorize) await command.authorize();
+    const refreshed = planInventory(actor, command, game.actors.contents);
+    if (JSON.stringify(inventoryReceipt(refreshed)) !== JSON.stringify(receipt) || refreshed.item.id !== plan.item.id
+        || refreshed.source.uuid !== plan.source.uuid || refreshed.target?.uuid !== plan.target?.uuid) {
+        throw new Error("Inventory or price changed. Review a new quote.");
+    }
+    const id = foundry.utils.randomID(24);
+    let entry;
+    try {
+        const claim = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-begin",undefined,traceParent);
+        if (!claim.claimed) return say(formatChat(claim.error ?? claim.text ?? "Inventory ledger is busy."),actor);
+        entry = await executeInventory(actor,id,refreshed,before,MODULE_ID);
+        if (entry.state === "failed") {
+            const result = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-close",undefined,traceParent);
+            if (!result.closed) throw new Error("The inventory ledger could not close the request.");
+        }
+    } catch (error) {
+        console.error("Circe inventory", id, error);
+        return say(formatChat(`Inventory request ${id} was interrupted. Check Foundry before using (inventory-resolve ${id}).`),actor);
+    }
+    if (entry.state === "completed") {
+        await say(formatChat(await postInventoryReceipt(url,campaign,actor,id,entry,traceParent)), actor);
+        return id;
+    }
+    const result = entry.state === "review" ? `Check the Foundry state, then use (inventory-resolve ${id}).` :
+        "Foundry did not complete the inventory action. Review the sheet and try again.";
+    return say(formatChat(result),actor);
+}
+
+async function reportLiveInventory(actor) {
+    const items = actor.items.contents.filter(item => item.isOfType("physical") && !item.isCurrency && item.quantity > 0);
+    const coins = actor.inventory?.coins;
+    const currency = formatCurrency(coins?.copperValue);
+    const lines = [`${actor.name}'s live PF2e inventory`, `Currency: ${currency}`,
+        ...(items.length ? items.map(item => `- ${item.name} × ${item.quantity}`) : ["No items carried."])];
+    return say(formatChat(lines.join("\n")), actor);
+}
+
+const MERCHANT_SPECIALTIES = Object.freeze({
+    outfitter: {staples:["torch","rope","backpack","bedroll","grappling-hook"],types:["backpack","equipment"]},
+    smith: {staples:["dagger","longsword","spear","steel-shield"],types:["weapon","armor","shield"]},
+    apothecary: {staples:["healing-potion-minor","antidote-lesser","antiplague-lesser"],types:["consumable"]},
+});
+const provisioningMerchants = new Map();
+
+function merchantHash(value) {
+    let hash = 2166136261;
+    for (const char of value) hash = Math.imul(hash ^ char.codePointAt(0),16777619);
+    return hash >>> 0;
+}
+
+async function generateMerchantItems(pack, profile, specialty, legacy=false) {
+    const index = await pack.getIndex({fields:["system.slug","system.level.value","system.traits.rarity",
+        "system.traits.value","system.category","system.group","system.stackGroup"]});
+    const preferred = new Set([profile.context?.culture,profile.context?.resources,profile.context?.geography]
+        .join(" ").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+    const score = entry => {
+        const slug = entry.system?.slug;
+        const traits = [...(entry.system?.traits?.value ?? []), ...(slug ?? "").split("-")];
+        return (specialty.staples.includes(slug) ? 2 : 0) + Number(traits.some(trait => preferred.has(trait)));
+    };
+    const eligible = entry => eligibleMerchandise(entry,profile,specialty,legacy);
+    const rank = entry => merchantHash(`${profile.seed}:${entry._id}`);
+    const candidates = index.filter(eligible)
+        .sort((left,right) => score(right)-score(left) || rank(left)-rank(right) || left._id.localeCompare(right._id));
+    let budget = profile.stockBudgetCp;
+    const items = [], lots = [], names = new Set(), slugs = new Set();
+    for (const entry of candidates.slice(0,40)) {
+        if (items.length >= Math.min(20,6 + 2 * profile.levelLimit) || budget <= 0) break;
+        const source = await pack.getDocument(entry._id);
+        const price = source?.price?.value?.copperValue;
+        const slug = source?.slug ?? source?.system?.slug;
+        if (!source?.isOfType("physical") || source.isCurrency || !eligible(source) ||
+            !Number.isSafeInteger(price) || price < 1 || typeof source.name !== "string" ||
+            !slug || slugs.has(slug) || names.has(source.name.toLowerCase())) continue;
+        const per = source.price.per || 1;
+        if (!Number.isSafeInteger(per) || per < 1) continue;
+        const unit = Math.ceil(price / per);
+        const quantity = Math.min(1 + rank(entry) % 6, Math.floor(budget / unit));
+        if (quantity < 1) continue;
+        const item = source.toObject();
+        delete item._id;
+        item.system.quantity = quantity;
+        item.system.slug = slug;
+        items.push(item);
+        names.add(source.name.toLowerCase());
+        slugs.add(slug);
+        lots.push({compendiumId:entry._id,slug,quantity,priceCp:price,pricePer:per});
+        budget -= quantity * unit;
+    }
+    if (!items.length) throw new Error("No validated compendium stock was found for this merchant.");
+    let coin;
+    for (const entry of index.filter(row => row.system?.slug === "gold-pieces" ||
+            (row.type === "treasure" && row.system?.category === "coin") || row.system?.stackGroup === "coins")) {
+        const candidate = await pack.getDocument(entry._id);
+        if (candidate?.isCurrency && candidate.price?.value?.copperValue === 100) {
+            coin = candidate;
+            break;
+        }
+    }
+    if (!coin) {
+        throw new Error("The merchant purse could not be verified in the PF2e compendium.");
+    }
+    const purse = coin.toObject();
+    delete purse._id;
+    purse.system.quantity = profile.wealthGp;
+    purse.system.slug = coin.slug ?? coin.system?.slug ?? "gold-pieces";
+    return {items:[...items,purse],lots};
+}
+
+const canonicalActorIds = new Map();
+const pendingActorFolders = new Map();
+
+async function actorFolder(campaign, location, category) {
+    const FolderDocument = CONFIG.Folder?.documentClass ?? globalThis.Folder;
+    if (!FolderDocument || !game.folders) return undefined;
+    const labels = [location?.region || "Unassigned region", location?.settlement || "Unassigned settlement", category];
+    let parent = null;
+    const path = [campaign];
+    for (const label of labels) {
+        path.push(label);
+        const key = JSON.stringify(path);
+        const name = String(label).slice(0,100);
+        if (!pendingActorFolders.has(key)) {
+            const existing = game.folders.contents.find(folder => folder.type === "Actor" &&
+                folder.flags?.[MODULE_ID]?.organizationKey === key);
+            pendingActorFolders.set(key, existing ? Promise.resolve(existing) : FolderDocument.create({
+                name,type:"Actor",folder:parent,flags:{[MODULE_ID]:{organizationKey:key}},
+            }));
+        }
+        try {
+            const folder = await pendingActorFolders.get(key);
+            if (!folder?.id) throw new Error("Foundry did not create an Actor folder.");
+            parent = folder.id;
+        } finally {
+            pendingActorFolders.delete(key);
+        }
+    }
+    return parent;
+}
+
+async function provisionMerchant(proposal, campaign) {
+    const specialty = Object.hasOwn(MERCHANT_SPECIALTIES, proposal?.profile) ? MERCHANT_SPECIALTIES[proposal.profile] : null;
+    if (!game.user?.isGM || (game.users?.activeGM && game.users.activeGM.id !== game.user.id) ||
+        !campaign || !specialty || !Number.isSafeInteger(proposal.npc) || proposal.npc < 1 ||
+        typeof proposal.name !== "string" || !proposal.name.trim() || proposal.name.length > 150) {
+        throw new Error("The active GM could not verify the merchant profile.");
+    }
+    const key = `${campaign}:${proposal.npc}`;
+    if (provisioningMerchants.has(key)) return provisioningMerchants.get(key);
+    const operation = (async () => {
+        const knownId = proposal.actorId || canonicalActorIds.get(key);
+        const linked = knownId ? game.actors.get?.(knownId) : undefined;
+        if (proposal.actorId && !linked) throw new Error("The linked Foundry merchant is missing. Restore the original Actor from a world backup.");
+        const existing = linked ? [linked] : game.actors.contents.filter(actor =>
+            actor.flags?.[MODULE_ID]?.merchantIdentity === key);
+        if (existing.length > 1) throw new Error("More than one Foundry merchant is linked to this NPC.");
+        const previous = existing[0];
+        if (previous && (!previous.isMerchant || previous.flags?.[MODULE_ID]?.merchantIdentity !== key)) {
+            throw new Error("The linked Foundry actor is not the expected PF2e Merchant.");
+        }
+        if (previous && previous.flags?.[MODULE_ID]?.provisionState !== "pending") {
+            if (previous.id) canonicalActorIds.set(key,previous.id);
+            return previous;
+        }
+        const profile = proposal.generation;
+        if (profile?.version !== 1 || profile.specialization !== proposal.profile || !/^[a-f0-9]{16}$/.test(profile.seed) ||
+            !Number.isInteger(profile.wealthGp) || profile.wealthGp < 1 || profile.wealthGp > 125 ||
+            !Number.isInteger(profile.stockBudgetCp) || profile.stockBudgetCp < 1 || profile.stockBudgetCp > 18000 ||
+            !Number.isInteger(profile.levelLimit) || profile.levelLimit < 0 || profile.levelLimit > 20 ||
+            !Array.isArray(profile.rarity) || !profile.rarity.includes("common") ||
+            profile.rarity.some(value => !["common","uncommon","rare"].includes(value))) {
+            throw new Error("The merchant generation policy is invalid.");
+        }
+        const pack = game.packs.get("pf2e.equipment-srd");
+        if (!pack) throw new Error("The PF2e equipment compendium is unavailable.");
+        const legacy = Boolean(previous && !previous.flags?.[MODULE_ID]?.merchantProfile?.stockPolicy);
+        const {items,lots} = await generateMerchantItems(pack,profile,specialty,legacy);
+        if (previous && previous.flags?.[MODULE_ID]?.merchantProfile?.seed !== profile.seed) {
+            throw new Error("The incomplete actor has a different opening stock seed.");
+        }
+        if (previous) {
+            const opening = previous.flags[MODULE_ID].merchantProfile.initialLots;
+            if (!Array.isArray(opening) || opening.length !== lots.length || !lots.every((lot,index) =>
+                Object.keys(lot).every(key => lot[key] === opening[index]?.[key]))) {
+                throw new Error("The equipment compendium now differs from this actor's opening manifest. Review the actor before retrying.");
+            }
+        }
+        const folder = previous?.folder?.id ?? await actorFolder(campaign,
+            proposal.location ?? profile.context,"Merchants");
+        const portrait = typeof proposal.portrait === "string" &&
+            /^art\/[a-zA-Z0-9_%./-]+\.png$/.test(proposal.portrait) && !proposal.portrait.split("/").includes("..")
+                ? "http://127.0.0.1:38765/" + proposal.portrait : undefined;
+        const flags = {merchantIdentity:key,merchantNpc:proposal.name,provisionState:"pending",linkPending:true,
+            npcIdentity:{campaign,npc:proposal.npc,category:"merchant"},
+            publicProfile:{occupation:String(proposal.publicProfile?.occupation ?? "").slice(0,150),
+                shop:String(proposal.publicProfile?.shop ?? "").slice(0,150)},
+            merchantProfile:{...profile,stockPolicy:2,compendium:"pf2e.equipment-srd",initialLots:lots}};
+        const actor = previous ?? await CONFIG.Actor.documentClass.create({
+            name: proposal.name,
+            type: "loot",
+            system: {lootSheetType:"Merchant",details:{description:
+                [flags.publicProfile.occupation,flags.publicProfile.shop].filter(Boolean).map(escapeChat).join(" · ")}},
+            folder, ...(portrait ? {img:portrait} : {}), ownership:{default:0},
+            flags: {[MODULE_ID]:flags},
+            items,
+        });
+        if (!actor?.isMerchant) throw new Error("Foundry did not verify the new merchant's native inventory.");
+        const inventory = actor.items?.contents ?? actor.items;
+        if (!Array.isArray(inventory)) throw new Error("Foundry did not return the merchant's embedded items.");
+        const expected = new Map(items.map(item => [item.system.slug,item]));
+        const actual = new Set();
+        for (const item of inventory) {
+            const slug = item.slug ?? item.system?.slug;
+            const quantity = item.quantity ?? item.system?.quantity;
+            if (actual.has(slug) || expected.get(slug)?.system.quantity !== quantity) {
+                throw new Error("The incomplete merchant's inventory differs from its opening manifest. Review the actor before retrying.");
+            }
+            actual.add(slug);
+        }
+        const missing = items.filter(item => !actual.has(item.system.slug));
+        if (missing.length) {
+            if (!actor.createEmbeddedDocuments) throw new Error("Foundry did not persist all starting stock.");
+            const created = await actor.createEmbeddedDocuments("Item",missing);
+            if (created?.length !== missing.length || created.some(item =>
+                expected.get(item.slug ?? item.system?.slug)?.system.quantity !== (item.quantity ?? item.system?.quantity))) {
+                throw new Error("Foundry could not verify the recovered starting stock.");
+            }
+        }
+        if (actor.setFlag) await actor.setFlag(MODULE_ID,"provisionState","ready");
+        else actor.flags[MODULE_ID].provisionState = "ready";
+        if (actor.id) canonicalActorIds.set(key,actor.id);
+        return actor;
+    })();
+    provisioningMerchants.set(key, operation);
+    try {
+        return await operation;
+    } finally {
+        provisioningMerchants.delete(key);
+    }
+}
+
+async function acknowledgeMerchant(url,campaign,player,merchant,proposal,traceParent) {
+    if (!proposal.generation) return;
+    const response = await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({...testerSnapshot(player),campaign,actor_uuid:player.uuid,action:"merchant-link",
+            gmControl:game.user.isGM && game.users.activeGM?.id === game.user.id,
+            npc:proposal.npc,merchant_id:merchant.id,seed:proposal.generation.seed,trace_parent:traceParent}),
+        signal:AbortSignal.timeout(10000)});
+    if (!response.ok) throw new Error("The merchant was created, but Circe could not confirm the campaign link. Ask again to retry.");
+    const result = await response.json();
+    if (!result.linked) throw new Error(result.error || "Circe could not confirm the merchant's campaign link.");
+    if (merchant.flags?.[MODULE_ID]?.linkPending) await merchant.setFlag(MODULE_ID,"linkPending",false);
+}
+
+function snapshotActionActors(actor, preferred) {
+    const priority = entry => entry.id === preferred ? 2 : Number(entry.isMerchant === true);
+    return (game.actors?.contents ?? []).filter(entry => entry.isOwner && entry.uuid !== actor?.uuid &&
+        entry.flags?.[MODULE_ID]?.provisionState !== "pending" && !entry.flags?.[MODULE_ID]?.linkPending &&
+        entry.isOfType("character","npc","loot")).sort((left,right) => priority(right)-priority(left))
+        .slice(0,40).map(entry => ({id:entry.id,name:entry.name,
+        merchant:entry.isMerchant === true,loot:entry.isLoot === true,npc:entry.flags?.[MODULE_ID]?.merchantNpc,
+        merchantIdentity:entry.flags?.[MODULE_ID]?.merchantIdentity,
+        merchantSeed:entry.flags?.[MODULE_ID]?.merchantProfile?.seed,
+        stock:entry.isMerchant ? entry.inventory.contents.filter(item => !item.isCurrency && item.quantity > 0)
+            .slice(0,24).map(item=>({id:item.id,name:item.name,type:item.type,aliases:[item.slug].filter(Boolean),
+                quantity:item.quantity,priceCp:item.price?.value?.copperValue,pricePer:item.price?.per})) : undefined}));
+}
+
+async function requestShop(actor, campaign, offer) {
+    if (game.user.id !== game.users.activeGM?.id || getActiveActor().uuid !== actor.uuid || game.world.id !== campaign) {
+        throw new Error("Reopen the shop with the current character and active GM.");
+    }
+    const response = await fetch("http://127.0.0.1:38765/tester",{
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({...testerSnapshot(actor), action:"shop-window", gmControl:true,campaign,
+            actor_uuid:actor.uuid, offer, actionActors:snapshotActionActors(actor,offer?.merchant)}),
+        signal:AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error("The bridge could not verify the current shop.");
+    const result = await response.json();
+    if (!result.shop_window) throw new Error(result.error || result.text || "No verified shop is active.");
+    return result.shop_window;
+}
+
+async function openShop(actor, campaign, offer) {
+    const merchant = game.actors.get(offer.merchant);
+    if (!merchant?.isMerchant || !merchant.isOwner) throw new Error("The active GM cannot verify this merchant.");
+    if (shopWindow?.processing) return;
+    shopWindow ??= new (merchantWindowClass(foundry.applications.api.ApplicationV2))();
+    const session = {actor,merchant,offer,authorize:previous=>requestShop(actor,campaign,previous)};
+    session.trade = async (kind,id,quantity,expectedPrice) => {
+        if (busy) throw new Error("Finish the current Circe action before trading.");
+        busy = true;
+        try {
+            const authorize = async () => {
+                const current = await session.authorize(session.offer);
+                const source = kind === "buy" ? merchant : actor;
+                const item = source.items.get(id);
+                if (!item || item.quantity < quantity) throw new Error("Available quantity changed. Review the refreshed stock.");
+                if (merchandisePrice(item,quantity,kind,current.pricePercent) !== expectedPrice ||
+                    current.pricePercent !== session.offer.pricePercent) {
+                    throw new Error("The merchant's terms changed. Review the refreshed quote.");
+                }
+            };
+            await authorize();
+            const fields = [id,merchant.id,String(quantity),`${expectedPrice} cp`];
+            const receipt = await runInventoryCommand("http://127.0.0.1:38765/tester",campaign,actor,
+                {kind,fields,expectedPrice,authorize});
+            return typeof receipt === "string" ? `Foundry confirmed the ${kind === "buy" ? "purchase" : "sale"} for ${formatCurrency(expectedPrice)}.` :
+                "The trade was not confirmed. See the latest Foundry message.";
+        } finally {
+            busy = false;
+        }
+    };
+    if (shopWindow.session?.merchant.id !== merchant.id || shopWindow.session?.actor.uuid !== actor.uuid) {
+        shopWindow.kind = "buy";
+        shopWindow.query = shopWindow.category = shopWindow.feedback = "";
+    }
+    shopWindow.session = session;
+    await shopWindow.render({force:true});
+    if (shopWindow.minimized) await shopWindow.maximize();
+    shopWindow.bringToFront();
+}
+
+async function reopenShop() {
+    const actor = getActiveActor();
+    const campaign = game.world.id;
+    await openShop(actor,campaign,await requestShop(actor,campaign));
+}
+
+Hooks.on("getSceneControlButtons",controls => {
+    const tools = controls.tokens?.tools;
+    if (!tools || game.user.id !== game.users.activeGM?.id) return;
+    tools.circeShop = {name:"circeShop",title:"Open the current Circe shop",icon:"fa-solid fa-store",
+        order:Object.keys(tools).length,button:true,onChange:()=>void runCommand(reopenShop)};
+});
+
+async function sendToPython(action, text, continuation=null, nativeRP=false) {
     const actor = action === "model-status" ? null : getActiveActor();
-    const snapshot = actor ? testerSnapshot(actor) : {};
-    const history = action === "gm" ? (actor.getFlag(MODULE_ID, "dialogue") ?? actor.flags?.[LEGACY_MODULE_ID]?.dialogue ?? []) : undefined;
     const url = "http://127.0.0.1:38765/tester";
     const campaign = game.world?.id;
+    const inventory = action === "gm" && !continuation ? parseInventoryCommand(text,{explicitOnly:true}) : null;
+    if (inventory) return runInventoryCommand(url,campaign,actor,inventory);
+    const snapshot = actor ? testerSnapshot(actor) : {};
+    let history = action === "gm" ? (actor.getFlag(MODULE_ID, "dialogue") ?? actor.flags?.[LEGACY_MODULE_ID]?.dialogue ?? []) : undefined;
     const autoArtwork = game.settings.get(MODULE_ID, "automaticArtwork");
     const artwork = Object.fromEntries(Object.keys(ARTWORK_SETTINGS).map(key =>
         [key, game.settings.get(MODULE_ID, "artwork_" + key)]));
     const models = modelSettings();
-    let response;
+    const displayed = displayedMerchandise.get(actor?.uuid) ?? actor?.getFlag(MODULE_ID,"displayedMerchandise");
+    const actionActors = snapshotActionActors(actor,displayed?.merchant);
+    let response, request, indicator;
+    const progress = action === "gm" && typeof ui.notifications?.info === "function" ?
+        setTimeout(() => { indicator = ui.notifications.info(continuation ?
+            "Circe is checking the previous outcome and continuing your actions…" :
+            "Circe is interpreting your action or preparing a response…", {permanent:true}); }, 1800) : null;
     try {
         response = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ...snapshot, campaign, actor_uuid:actor?.uuid, skillChecks:actor?.type === "character",
                 inCombat: game.combat?.started === true,
-                clientVersion:MODULE_VERSION, action, text, history,
-                autoArtwork, artwork, artworkAsync:true, models }),
-            signal: AbortSignal.timeout(action === "gm" ? (/^\(\s*render\s+/i.test(text ?? "") ? 360000 : 190000) : 5000),
-        });
-    } catch {
-        throw new Error("Start python circe_bridge.py on localhost, then retry.");
+                gmControl:game.user.isGM === true && game.users.activeGM?.id === game.user.id,
+                chatInterpretation:game.settings.get(MODULE_ID,"chatInterpretation"), nativeRP,
+                merchandise:displayed,
+                clientVersion:MODULE_VERSION, action:continuation ? "action-plan-next" : action, text, history,
+                ...(continuation ? {plan_id:continuation.id, receipt_id:continuation.receipt,
+                    plan_failed:continuation.failed, trace_parent:continuation.traceParent} : {}),
+                autoArtwork, artwork, artworkAsync:true, models,
+                retrievalBackend:game.settings.get(MODULE_ID, "retrievalBackend"),
+                narrationReview:game.settings.get(MODULE_ID, "narrationReview"), inventoryActions:true, actionPlanning:1, actionActors }),
+            signal: AbortSignal.timeout(action === "gm" ? 360000 : 5000),
+        }).catch(() => { throw new Error("Start python circe_bridge.py on localhost, then retry."); });
+        if (!response.ok) throw new Error("Python rejected the tester status (HTTP " + response.status + ").");
+        if (response.status !== 204) request = await response.json();
+    } finally {
+        if (progress !== null) clearTimeout(progress);
+        if (indicator?.id > 0) ui.notifications.remove?.(indicator);
     }
-    if (!response.ok) throw new Error("Python rejected the tester status (HTTP " + response.status + ").");
     if (response.status === 204) {
         ui.notifications.info("Python received the potion tester's status.");
         return;
     }
-    let request = await response.json();
     if (action === "model-status" && typeof request.text === "string") {
         await say(formatChat(request.text), actor);
         return;
     }
     if (action === "gm") {
+        let traceParent = response.headers?.get?.("X-Circe-Request");
+        if (request.clear_dialogue === true) {
+            history = [];
+            await actor.setFlag(MODULE_ID, "dialogue", history);
+        }
+        if (typeof request.retired_exchange === "string" && /^[a-f0-9]{32}$/.test(request.retired_exchange)) {
+            const retired = (game.messages?.contents ?? []).filter(message =>
+                message.flags?.[MODULE_ID]?.exchange === request.retired_exchange);
+            const updates = await Promise.allSettled(retired.map(message =>
+                message.update({content:"<p><em>Circe withdrew this description.</em></p>"})));
+            if (updates.some(update => update.status === "rejected")) {
+                ui.notifications.warn("Campaign memory was corrected. An earlier Foundry chat card could not be withdrawn.");
+            }
+        }
+        const display = async reply => {
+            if (reply.action !== "reply" || typeof reply.text !== "string") return;
+            if (reply.merchandise && actor) displayedMerchandise.set(actor.uuid,reply.merchandise);
+            await say(formatChat(reply.text) + artHTML(reply.image), actor, reply.exchange);
+            if (reply.shop_window && actor) await openShop(actor,campaign,reply.shop_window);
+            if ((autoArtwork || reply.manual_art === true) && typeof reply.art_job === "string" && /^[a-f0-9]{32}$/.test(reply.art_job)) {
+                void watchPortrait(url, campaign, snapshot, reply.art_job, actor, reply.manual_art === true);
+            }
+        };
+        for (const prior of request.prior_replies ?? []) await display(prior);
+        if (request.action === "provision-merchant") {
+            try {
+                const merchant = await provisionMerchant(request.merchant, campaign);
+                await acknowledgeMerchant(url,campaign,actor,merchant,request.merchant,traceParent);
+                reportNativeOutcome(url,campaign,actor,traceParent,"merchant","Foundry verified merchant " + merchant.id);
+                if (typeof request.introduction === "string") {
+                    await display({action:"reply",text:request.introduction});
+                    return;
+                }
+                if (request.sale && Number.isSafeInteger(request.sale.quantity) && request.sale.quantity > 0) {
+                    const fields = [request.sale.itemId,merchant.id,String(request.sale.quantity)];
+                    if (Number.isSafeInteger(request.sale.priceCp) && request.sale.priceCp > 0) {
+                        fields.push(String(request.sale.priceCp) + " cp");
+                    }
+                    const receipt = await runInventoryCommand(url,campaign,actor,{kind:"sell",fields},traceParent);
+                    if (request.continuation) {
+                        return sendToPython("gm",text,{id:request.continuation,receipt,
+                            failed:typeof receipt !== "string",traceParent});
+                    }
+                    return;
+                }
+                const stock = merchant.inventory.contents.filter(item => !item.isCurrency && item.quantity > 0 &&
+                    (!request.merchant.stockKind || item.type === request.merchant.stockKind));
+                const normalize = value => String(value ?? "").toLowerCase().replace(/^(?:(?:a|an|the|that|this)\s+)+/,"")
+                    .replace(/[^\p{L}\p{N}]+/gu," ").trim();
+                const label = normalize(request.merchant.item);
+                const matched = stock.filter(item => [item.name, item.slug].some(value => normalize(value) === label));
+                const percent = request.merchant.pricePercent ?? 100;
+                if (request.purchase && matched.length === 1 && Number.isSafeInteger(request.purchase.quantity) &&
+                    request.purchase.quantity > 0) {
+                    const item = matched[0], count = request.purchase.quantity;
+                    const fields = [item.id,merchant.id,String(count)];
+                    if (percent !== 100) {
+                        const base = Math.floor(item.price.value.copperValue * count / (item.price.per || 1));
+                        fields.push(`${Math.max(1, Math.floor(base * percent / 100))} cp`);
+                    }
+                    const receipt = await runInventoryCommand(url,campaign,actor,{kind:"buy",fields},traceParent);
+                    if (request.continuation) {
+                        return sendToPython("gm",text,{id:request.continuation,receipt,
+                            failed:typeof receipt !== "string",traceParent});
+                    }
+                    return;
+                }
+                if (request.purchase) throw new Error("The requested item was not uniquely verified in stock. Browse the shop to choose it.");
+                const quoteItem = matched.length === 1 ? matched[0] : null;
+                const count = request.merchant.quantity ?? 1;
+                const price = quoteItem ? merchandisePrice(quoteItem,count,"buy",percent) : null;
+                await display({action:"reply",merchandise:{
+                    merchant:merchant.id,item:matched.length === 1 ? matched[0].name : "",scene:request.merchant.scene,
+                },shop_window:{merchant:merchant.id,scene:request.merchant.scene,pricePercent:percent,
+                    location:request.merchant.shopLocation},
+                text:price ? `${merchant.name}: “${formatCurrency(price)} for ${count} × ${quoteItem.name}.”` :
+                    `${merchant.name}: “Have a look.”`});
+                if (request.continuation && !request.purchase) {
+                    return sendToPython("gm",text,{id:request.continuation,traceParent});
+                }
+            } catch (error) {
+                reportNativeOutcome(url,campaign,actor,traceParent,"merchant",error.message);
+                await display({action:"reply",text:error.message});
+            }
+            if (request.continuation) return sendToPython("gm",text,{id:request.continuation,failed:true,traceParent});
+            return;
+        }
+        if (["inventory-status", "inventory-use", "inventory-command"].includes(request.action)) {
+            let receipt;
+            try {
+                receipt = await (request.action === "inventory-status" ? reportLiveInventory(actor) :
+                    runInventoryCommand(url,campaign,actor,request.command ?? {kind:"use",fields:[request.item]},traceParent));
+            } catch (error) {
+                if (!request.continuation) throw error;
+                await display({action:"reply",text:error.message});
+                return sendToPython("gm",text,{id:request.continuation,failed:true,traceParent});
+            }
+            for (const reply of request.ooc_replies ?? []) await display(reply);
+            if (request.continuation) {
+                return sendToPython("gm",text,{id:request.continuation,receipt,
+                    failed:request.action !== "inventory-status" && typeof receipt !== "string",traceParent});
+            }
+            return;
+        }
         if (request.action === "check") {
             const offered = request;
             const started = Date.now();
@@ -818,9 +1440,10 @@ async function sendToPython(action, text) {
             }
             const next = await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
                 body:JSON.stringify({...testerSnapshot(actor),campaign,actor_uuid:actor.uuid,action:"check-result",
-                    check_id:offered.check_id,result,cancelled:!result}),
+                    check_id:offered.check_id,result,cancelled:!result,trace_parent:traceParent}),
                 signal:AbortSignal.timeout(190000)});
             if (!next.ok) throw new Error("The bridge could not receive the Foundry check.");
+            traceParent = next.headers?.get?.("X-Circe-Request");
             request = {...await next.json(), history_player:offered.history_player ?? text,
                 ooc_replies:offered.ooc_replies};
             if (result && request.setting !== true) {
@@ -833,13 +1456,7 @@ async function sendToPython(action, text) {
             (request.action === "reply" && typeof request.text !== "string")) {
             throw new Error("Circe returned an unreadable reply.");
         }
-        for (const reply of replies) {
-            if (reply.action !== "reply" || typeof reply.text !== "string") continue;
-            await say(formatChat(reply.text) + artHTML(reply.image), actor);
-            if ((autoArtwork || reply.manual_art === true) && typeof reply.art_job === "string" && /^[a-f0-9]{32}$/.test(reply.art_job)) {
-                void watchPortrait(url, campaign, snapshot, reply.art_job, actor, reply.manual_art === true);
-            }
-        }
+        for (const reply of replies) await display(reply);
         if (request.action === "drink") return drink();
         if (request.action === "status") return status();
         // Style changes are settings, not events in the story.
@@ -849,6 +1466,7 @@ async function sendToPython(action, text) {
                 gm: request.text.slice(0, 1500),
             }].slice(-4));
         }
+        if (request.continuation) return sendToPython("gm",text,{id:request.continuation,traceParent});
         return;
     }
     if (request.action === "drink") {
@@ -914,24 +1532,8 @@ async function drinkCharacterPotion(actor) {
         await say(escapeChat(actor.name + " has no minor healing potion available."), actor);
         return;
     }
-    const inCombat = game.combats.some(c => c.started && c.combatants.some(combatant => combatant.actor?.id === actor.id));
-    if (inCombat) {
-        await say("Use the potion from your character sheet in combat so Foundry can handle action economy.",actor);
-        return;
-    }
-    const unable = ["unconscious","paralyzed","petrified","sickened"].some(c=>actor.hasCondition(c));
-    if (actor.system.attributes.hp.value <= 0 || unable) {
-        await say("Your character is currently unable to drink a potion.",actor);
-        return;
-    }
-    const potion = potions.find(p=>p.isHeld);
-    if (!potion) {
-        await say("Draw a minor healing potion from your inventory first, then retry.",actor);
-        return;
-    }
-    if (typeof potion.consume !== "function") throw new Error("This Foundry version requires using the potion from the inventory.");
-    await potion.consume();
-    await say("✓ Used the potion through PF2e. Apply the healing roll to your character using Foundry's chat card.",actor);
+    return runInventoryCommand("http://127.0.0.1:38765/tester",game.world?.id,actor,
+        {kind:"use",fields:[potions.length === 1 ? potions[0].id : potions[0].name]});
 }
 
 async function finishConsumption(actor) {
@@ -951,6 +1553,8 @@ function speaker(actor) {
     return actor?.type === "character" ? { alias: "Circe" } : CONFIG.ChatMessage.documentClass.getSpeaker({ actor, alias: "Circe" });
 }
 
-async function say(content, actor) {
-    await CONFIG.ChatMessage.documentClass.create({ speaker: speaker(actor), content });
+async function say(content, actor, exchange) {
+    const flags = typeof exchange === "string" && /^[a-f0-9]{32}$/.test(exchange) ?
+        {[MODULE_ID]:{exchange}} : undefined;
+    await CONFIG.ChatMessage.documentClass.create({ speaker: speaker(actor), content, flags });
 }
