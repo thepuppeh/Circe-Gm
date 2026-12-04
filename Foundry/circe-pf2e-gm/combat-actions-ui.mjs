@@ -1,8 +1,9 @@
 import { encounterState, viewedEncounter } from "./combat.mjs";
 import {
-  ACTION_FLAG, actorConditions, applyCommand, encounterTurn, landSpeed, mayAct, newLedger,
+  ACTION_FLAG, actorConditions, applyCommand, encounterTurn, finishOperation, landSpeed, mayAct, newLedger,
   observeTurn, readLedger, reactionItems, remaining, syncStun, tokenAnchor, validateMovement,
 } from "./combat-actions.mjs";
+import { dealStrikeDamage, degrees, prepareStrike, preparedStrikes, reloadOptions, rollStrike, strikeVariant } from "./combat-strikes.mjs";
 
 const MODULE = "circe-pf2e-gm";
 let panel;
@@ -12,6 +13,7 @@ const pendingMoves = new Map();
 let reposition = null;
 let selection = "";
 let status = "";
+const selectedStrikes = new Map();
 
 function writer() {
   return game.user?.isGM && game.users.activeGM?.id === game.user.id;
@@ -87,6 +89,197 @@ function command(kind, id, fields = {}, observation) {
     status = "";
   });
   render();
+}
+
+function currentTarget() {
+  const targets = Array.from(game.user.targets ?? []);
+  return targets.length === 1 ? targets[0].document : null;
+}
+
+function reactiveStrike(combatant) {
+  return reactionItems(combatant.actor).find(item =>
+    ["reactive-strike", "attack-of-opportunity"].includes(item.slug));
+}
+
+function combatOperation(id, kind, key, details = {}) {
+  const combat = viewedEncounter(game);
+  const initial = read(combat);
+  const stampedTurn = encounterTurn(combat);
+  const target = kind === "strike" ? currentTarget() : null;
+  if (!writer() || queued || pendingMoves.size || !stampedTurn || !initial) return;
+  const request = {
+    kind, actor: id, id: foundry.utils.randomID(), turn: stampedTurn.key, sequence: initial.sequence,
+    reactionItem: details.reactionItem, event: details.event,
+  };
+  serialize(async () => {
+    const isCurrent = () => viewedEncounter(game) === combat && encounterTurn(combat)?.key === request.turn &&
+      read(combat)?.sequence === request.sequence;
+    if (!isCurrent()) throw new Error("The encounter changed. Choose the attack again.");
+    const context = getContext(combat, id);
+    const combatant = context.combatant;
+    if (!combatant?.actor) throw new Error("The attacking combatant is no longer available.");
+    const previous = read(combat);
+    const isReaction = Boolean(request.reactionItem);
+    const count = isReaction ? 0 : previous.entries[id]?.attacks ?? 0;
+    if (kind === "strike" && !measuredScene(canvas.scene)) {
+      throw new Error("Strikes require a PF2e scene measured in feet.");
+    }
+    const plan = () => prepareStrike({ combat, combatant, target, key, count, scene: canvas.scene });
+    let strike, reload, supply;
+    if (kind === "strike") {
+      if (!target || currentTarget()?.uuid !== target.uuid) throw new Error("Target exactly one token in Foundry.");
+      strike = plan();
+      if (isReaction) {
+        const trigger = previous.events.find(event => event.id === request.event && event.sequence === previous.sequence);
+        if (reactiveStrike(combatant)?.id !== request.reactionItem || strike.ranged || !trigger ||
+            (trigger.actor && combat.combatants.get(trigger.actor)?.token?.uuid !== target.uuid)) {
+          throw new Error("Reactive Strike requires an owned reaction, a verified trigger and the triggering target within melee reach.");
+        }
+      }
+      request.label = strike.action.label;
+      request.target = target.uuid;
+      request.targetName = target.name;
+    } else {
+      const prepared = preparedStrikes(combatant.actor).find(candidate => candidate.key === key);
+      reload = reloadOptions(prepared, combatant.actor);
+      supply = reload?.choices.find(ammo => ammo.id === details.ammo);
+      if (!reload?.hands || !supply || reload.loaded >= reload.capacity) {
+        throw new Error("Reload needs a ready weapon, room in the weapon, an available hand and compatible accessible ammunition.");
+      }
+      request.cost = reload.cost;
+      request.label = reload.item.name;
+    }
+
+    await update(combat, applyCommand(previous, request, context));
+    const finish = async (result, fields) => {
+      const latest = read(combat);
+      if (latest?.operation?.id === request.id) await update(combat, finishOperation(latest, request.id, result, fields));
+    };
+    let issued = false;
+    try {
+      if (!isCurrent()) throw new Error("The turn changed before the operation could run.");
+      if (kind === "reload") {
+        const fresh = reloadOptions(preparedStrikes(combatant.actor).find(candidate => candidate.key === key), combatant.actor);
+        const ammo = fresh?.choices.find(item => item.id === supply.id);
+        if (!fresh?.hands || !ammo || fresh.loaded >= fresh.capacity || fresh.cost !== reload.cost) {
+          throw new Error("The weapon or ammunition changed before reloading.");
+        }
+        issued = true;
+        await fresh.item.attach(ammo, { quantity: 1, stack: true });
+        const updated = reloadOptions(preparedStrikes(combatant.actor).find(candidate => candidate.key === key), combatant.actor);
+        if (updated?.loaded !== fresh.loaded + 1) throw new Error("Foundry did not verify the reload. Check the actor’s inventory.");
+        await finish("complete", { summary: "Reloaded", cost: request.cost });
+      } else {
+        const checked = plan();
+        if (currentTarget()?.uuid !== target.uuid || checked.originPosition !== strike.originPosition ||
+            checked.targetPosition !== strike.targetPosition || checked.targetActor !== strike.targetActor) {
+          throw new Error("Targeting or token position changed before the Strike.");
+        }
+        issued = true;
+        const attack = await rollStrike(checked, request.id);
+        if (!attack) {
+          await finish("cancelled", { summary: "Strike cancelled by Foundry" });
+          return;
+        }
+        const result = {
+          degree: attack.degree, total: attack.roll.total, dc: attack.dc, message: attack.message.id, distance: checked.distance,
+        };
+        if (attack.degree < 2 || checked.item.dealsDamage === false) {
+          await finish("complete", result);
+        } else {
+          try {
+            const targetStillValid = () => isCurrent() && currentTarget()?.uuid === target.uuid &&
+              tokenAnchor(checked.origin) === checked.originPosition && tokenAnchor(target) === checked.targetPosition &&
+              target.parent.tokens.get(target.id) === target && target.actor?.uuid === checked.targetActor;
+            await finish("complete", { ...result, ...await dealStrikeDamage(checked, attack, targetStillValid) });
+          } catch (error) {
+            await finish("review", { ...result, summary: error.message });
+            throw error;
+          }
+        }
+      }
+      status = "";
+    } catch (error) {
+      await finish(issued ? "review" : "cancelled", { summary: error.message });
+      throw error;
+    }
+  });
+  render();
+}
+
+function acknowledgeInterrupted(combat) {
+  if (!writer() || queued) return;
+  serialize(async () => {
+    const ledger = read(combat);
+    if (viewedEncounter(game) === combat && ledger?.operation?.status === "pending") {
+      await update(combat, finishOperation(ledger, ledger.operation.id, "review",
+        { summary: "Interrupted operation retained for GM reconciliation" }));
+    }
+  });
+}
+
+function strikeControls(combat, ledger, context, id, editable, active, canAct) {
+  if (game.system.id !== "pf2e" || game.release.generation < 14 || !context.combatant?.actor) return;
+  const attacks = ledger.entries[id]?.attacks ?? 0;
+  const strikeList = preparedStrikes(context.combatant.actor);
+  const operation = ledger.operation;
+  const controls = row();
+  node("strong", `Strikes · ${attacks} attack${attacks === 1 ? "" : "s"} this turn`, controls);
+  const target = currentTarget();
+  node("p", target ? `Target · ${target.name}` : "Target one token on the canvas.", panel);
+  if (operation) {
+    const result = degrees[operation.degree];
+    const damage = Number.isFinite(operation.rolled)
+      ? ` · ${operation.rolled} damage rolled · ${operation.hpLost} HP lost${operation.tempLost ? ` · ${operation.tempLost} temporary HP lost` : ""}` : "";
+    node("p", [operation.label, operation.targetName, result && `${result} · ${operation.total} vs AC ${operation.dc}${damage}`,
+      operation.summary].filter(Boolean).join(" · "), panel);
+    if (operation.status === "pending" && !queued) {
+      node("p", "An interrupted Strike or reload may already have taken effect. Review Foundry before continuing.", panel);
+      button(panel, "Acknowledge interrupted operation", () => acknowledgeInterrupted(combat), editable);
+    }
+  }
+  if (!strikeList.length) {
+    node("p", "No ready PF2e Strikes for this combatant.", panel);
+    return;
+  }
+  const picked = select(controls, "Prepared Strike", strikeList.map(strike => {
+    const variant = strikeVariant(strike, active ? attacks : 0).variant;
+    const penalty = variant?.penalty;
+    return [strike.key, `${strike.action.label} · ${variant?.label ?? "unavailable"}${penalty ? ` · MAP ${penalty}` : ""}`];
+  }), selectedStrikes.get(id));
+  if (!picked.value) picked.value = strikeList[0].key;
+  picked.addEventListener("change", () => { selectedStrikes.set(id, picked.value); render(); });
+  const selected = strikeList.find(strike => strike.key === picked.value);
+  const available = editable && operation?.status !== "pending";
+  const entry = ledger.entries[id];
+  const quickened = entry?.extra && ["any", "strike"].includes(ledger.quickened[id]);
+  button(controls, "Strike · 1 action", () => combatOperation(id, "strike", picked.value),
+    available && canAct && Boolean(target) && (entry.normal > 0 || quickened));
+  if (canAct) {
+    const line = row();
+    const cost = select(line, "Already resolved attack activity cost", [[1, "1 action"], [2, "2 actions"], [3, "3 actions"], [0, "Free"]]);
+    button(line, "Record resolved attack activity", () => command("attack-activity", id, { cost: Number(cost.value) }),
+      available);
+  }
+  const reload = reloadOptions(selected, context.combatant.actor);
+  if (reload && canAct && reload.loaded < reload.capacity) {
+    const line = row();
+    const ammo = select(line, "Reload ammunition", reload.choices.map(item => [item.id, `${item.name} (${item.quantity})`]));
+    button(line, `Reload · ${reload.cost} action${reload.cost === 1 ? "" : "s"}`,
+      () => combatOperation(id, "reload", picked.value, { ammo: ammo.value }),
+      available && reload.hands && Boolean(ammo.value) && entry.normal >= reload.cost);
+  }
+  const reaction = !active && reactiveStrike(context.combatant);
+  const triggers = ledger.events.filter(event => event.sequence === ledger.sequence && !event.usedBy.includes(id));
+  if (reaction && target && !selected?.item.isRanged && triggers.length) {
+    const line = row();
+    const trigger = select(line, "Reactive Strike trigger", triggers.map(event => [event.id,
+      event.description ?? `${combat.combatants.get(event.actor)?.name ?? "Combatant"} moved ${event.distance} ft`]));
+    node("span", "Confirm only if this target triggered the reaction at the position shown.", line);
+    button(line, "Confirm Reactive Strike",
+      () => combatOperation(id, "strike", picked.value, { event: trigger.value, reactionItem: reaction.id }),
+      available && Boolean(entry?.reaction) && mayAct(entry, context.conditions));
+  }
 }
 
 function forToken(document) {
@@ -306,6 +499,8 @@ function render() {
     node("p", "Confirm only if the selected reaction's trigger and requirements were met.", panel);
   }
 
+  strikeControls(combat, ledger, context, id, editable, active, canAct);
+
   const overrides = node("details", "", panel);
   node("summary", "GM overrides", overrides);
   const reason = textInput(overrides, "Reason for override");
@@ -317,6 +512,10 @@ function render() {
   button(overrides, "Set actions left", withReason(reason => command("override", id, {
     actions: Number(actionOverride.value), reason,
   })), editable && turn.id === id);
+  const mapOverride = select(overrides, "Attacks this turn", [[0, "0"], [1, "1"], [2, "2 or more"]]);
+  button(overrides, "Set attack count", withReason(reason => command("override", id, {
+    attacks: Number(mapOverride.value), reason,
+  })), active);
   button(overrides, entry?.reaction ? "Remove reaction" : "Grant reaction",
     withReason(reason => command("override", id, { reaction: !entry?.reaction, reason })), editable);
   if (reposition?.combat === combat) button(overrides, "Cancel reposition", () => {
@@ -330,7 +529,7 @@ function render() {
     render();
   }), editable && Boolean(context.token));
   const quickened = select(overrides, "Quickened eligibility",
-    [["stride", "Stride only"], ["step", "Step only"], ["move", "Stride or Step"], ["any", "Any single action"]],
+    [["stride", "Stride only"], ["step", "Step only"], ["move", "Stride or Step"], ["strike", "Strike only"], ["any", "Any single action"]],
     ledger.quickened[id]);
   button(overrides, "Set Quickened eligibility", () => command("quickened", id, { policy: quickened.value }), editable);
 }
@@ -398,3 +597,16 @@ for (const hook of ["createItem", "updateItem", "deleteItem"]) {
 Hooks.on("updateActor", actorUpdated);
 Hooks.on("updateUser", refreshEncounter);
 Hooks.once("ready", refreshEncounter);
+
+
+// A managed hit applies damage to its bound target. Keep the native attack
+// card and its check details without also offering an independent damage roll.
+Hooks.on("renderChatMessageHTML", (message, html) => {
+  const options = message.flags?.pf2e?.context?.options;
+  if (message.flags?.pf2e?.context?.action !== "strike" ||
+      !options?.some(option => option.startsWith("circe:strike:"))) return;
+  for (const button of html.querySelectorAll?.('button[data-action="strike-damage"], button[data-action="strike-critical"]') ?? []) {
+    button.remove();
+  }
+});
+Hooks.on("targetToken", user => { if (user.id === game.user.id) render(); });

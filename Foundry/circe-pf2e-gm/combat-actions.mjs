@@ -2,7 +2,7 @@ import { encounterState } from "./combat.mjs";
 
 export const ACTION_FLAG = "encounterActions";
 const costs = new Set([0, 1, 2, 3]);
-const quickenedOptions = new Set(["stride", "step", "move", "any"]);
+const quickenedOptions = new Set(["stride", "step", "move", "strike", "any"]);
 
 function requireRule(condition, message) {
   if (!condition) throw new Error(message);
@@ -35,7 +35,7 @@ export function readLedger(flag) {
 }
 
 function blankEntry() {
-  return { round: 0, normal: 0, extra: 0, budget: 0, spent: 0, lost: 0,
+  return { round: 0, attacks: 0, normal: 0, extra: 0, budget: 0, spent: 0, lost: 0,
     reaction: false, expired: 0, movement: null, stun: null, receipts: [] };
 }
 
@@ -157,11 +157,20 @@ export function applyCommand(previous, command, context) {
   const current = command.actor === turn.id;
   const isCurrent = current && entry.round === turn.round && turn.round >= ledger.newestRound;
   const kind = command.kind;
+  const operation = kind === "strike" || kind === "reload";
+  if (operation) requireRule(previous.operation?.status !== "pending",
+    "Review the interrupted combat operation before starting another.");
+  const payment = operation ? {
+    normal: entry.normal, extra: entry.extra, spent: entry.spent, attacks: entry.attacks ?? 0,
+    movement: entry.movement, reaction: entry.reaction,
+  } : null;
 
   if (kind === "override") {
     requireRule(command.reason?.trim(), "Enter a reason for the override.");
     requireRule((command.actions === undefined || (current && costs.has(command.actions))) &&
-      (command.reaction === undefined || typeof command.reaction === "boolean"), "Invalid override.");
+      (command.reaction === undefined || typeof command.reaction === "boolean") &&
+      (command.attacks === undefined || (isCurrent && Number.isSafeInteger(command.attacks) && command.attacks >= 0)),
+      "Invalid override.");
     if (command.actions !== undefined) {
       entry.movement = null;
       entry.round = turn.round;
@@ -170,6 +179,7 @@ export function applyCommand(previous, command, context) {
       entry.budget = entry.spent + entry.lost + entry.expired + entry.normal;
     }
     if (command.reaction !== undefined) entry.reaction = command.reaction;
+    if (command.attacks !== undefined) entry.attacks = command.attacks;
     ledger.lastOverride = { actor: command.actor, turn: turn.key, id: command.id, reason: command.reason };
   } else if (kind === "quickened") {
     requireRule(quickenedOptions.has(command.policy), "Choose a supported Quickened restriction.");
@@ -177,10 +187,11 @@ export function applyCommand(previous, command, context) {
   } else if (kind === "trigger") {
     requireRule(command.description?.trim(), "Describe the trigger you verified.");
     addEvent(ledger, { id: command.id, kind: "gm", description: command.description.trim() });
-  } else if (kind === "reaction") {
+  } else if (kind === "reaction" || (kind === "strike" && command.reactionItem)) {
     const event = ledger.events.find(event => event.id === command.event && event.sequence === ledger.sequence);
     requireRule(event && !event.usedBy.includes(command.actor), "This trigger is stale or already used by this combatant.");
-    requireRule(reactionIds.includes(command.item), "This combatant does not have the selected reaction.");
+    requireRule(reactionIds.includes(command.reactionItem ?? command.item), "This combatant does not have the selected reaction.");
+    if (kind === "strike") requireRule(!current, "Use a regular Strike on this combatant’s own turn.");
     requireRule(entry.reaction && mayAct(entry, conditions), "This combatant cannot react right now.");
     entry.reaction = false;
     event.usedBy.push(command.actor);
@@ -207,13 +218,13 @@ export function applyCommand(previous, command, context) {
         syncStun(entry, conditions);
       }
     } else {
-      requireRule(["activity", "stride", "step"].includes(kind), "Unknown action.");
+      requireRule(["activity", "stride", "step", "strike", "attack-activity", "reload"].includes(kind), "Unknown action.");
       entry.movement = null;
       syncStun(entry, conditions);
       requireRule(mayAct(entry, conditions), "This combatant cannot act right now.");
-      const cost = kind === "activity" ? command.cost : 1;
-      requireRule(costs.has(cost), "Choose a free action or an activity costing one to three actions.");
-      if (kind !== "activity") {
+      const cost = ["activity", "attack-activity", "reload"].includes(kind) ? command.cost : 1;
+      requireRule(costs.has(cost) && (kind !== "reload" || cost > 0), "Choose a free action or an activity costing one to three actions.");
+      if (kind === "stride" || kind === "step") {
         requireRule(anchor && speed !== null && speed >= (kind === "step" ? 10 : 1) && !conditions.immobilized,
           "The combatant needs a token, a verified land Speed, and the ability to move.");
         entry.movement = { id: command.id, kind, anchor, used: 0, limit: kind === "step" ? 5 : speed };
@@ -224,11 +235,32 @@ export function applyCommand(previous, command, context) {
         entry.normal -= cost;
       }
       entry.spent += cost;
+      if (kind === "strike" || kind === "attack-activity") entry.attacks = (entry.attacks ?? 0) + 1;
     }
   }
 
+  if (operation) ledger.operation = {
+    id: command.id, kind, actor: command.actor, sequence: ledger.sequence, status: "pending",
+    label: command.label, target: command.target, targetName: command.targetName, payment, trigger: command.event,
+  };
   entry.receipts.push(command.id);
   ledger.entries[command.actor] = entry;
+  return ledger;
+}
+
+export function finishOperation(previous, id, status, result = {}) {
+  const operation = previous.operation;
+  if (operation?.id !== id || operation.status !== "pending") return previous;
+  const ledger = structuredClone(previous);
+  // Only a definitive cancellation on the original turn can refund the
+  // reservation. An interrupted or uncertain native write stays charged.
+  if (status === "cancelled" && operation.sequence === ledger.sequence) {
+    Object.assign(ledger.entries[operation.actor], operation.payment);
+    const trigger = ledger.events.find(event => event.id === operation.trigger);
+    if (trigger) trigger.usedBy = trigger.usedBy.filter(actor => actor !== operation.actor);
+  }
+  delete ledger.operation.payment;
+  ledger.operation = { ...ledger.operation, ...result, status };
   return ledger;
 }
 

@@ -1,29 +1,45 @@
 # Circe GM
 
-Circe is a little project I’ve been working on to make a proper local AI gamemaster for Pathfinder 2e. I wanted something that could remember my campaign, follow the rules, and eventually simulate a living world. Circe runs locally and uses Foundry VTT for the actual game mechanics.
+Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the conversation around them.
 
-## What she can do so far
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.12/Circe-GM-v10.1.0-dev.12-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
-- Remember characters, conversations, and campaign events.
-- Look things up in your own rulebook PDFs.
-- Run Pathfinder 2e checks, set up encounters in Foundry, and manage inventories, equipment, and merchants.
-- Generate character portraits and scenery with ComfyUI.
-- Export campaign notes to Obsidian.
+## What she can do now
 
-There’s also a desktop control panel so you don’t have to mess around with command prompts every time you want to play. Buying and selling through chat is still experimental. Use the merchant window when you want to make a trade.
+**Remember the campaign.** Circe keeps track of scenes, conversations, and past events across sessions. She can recall what happened earlier, tie a nickname back to a known NPC, and use your own rulebook PDFs to look up relevant passages. If you like keeping a campaign wiki, she can export notes to Obsidian.
 
-## What’s next?
+**Handle checks, gear, and shopping.** Foundry supplies the numbers for PF2e checks and keeps track of your inventory, equipped gear, and coins. Merchants keep their stock between visits. Open the shop window to browse, compare prices, set a quantity, and buy or sell using your actual Foundry inventory and funds.
 
-Foundry handles initiative and turns, and I’ve added a panel for actions, Stride, Step and reactions. There’s still a lot of combat to build before I get to a proper world simulation with independent NPCs, settlements, factions, economies, and all that fun stuff.
+**Run a fight with Foundry.** Use the native combat tracker for initiative and turn order. The Circe panel tracks the three-action budget, Stride, Step, and reactions. In dev.12 you can target a token and roll a melee, ranged, or unarmed Strike. Foundry supplies the attack modifier, AC, and damage roll. Circe tracks multiple attack penalties and handles ammunition and standard reloads alongside the action budget.
 
-![Circe GM roadmap for dev.11. Initiative, actions, movement and reactions are in. More combat mechanics and the world simulation are still ahead.](docs/roadmap.png)
+**Give the campaign a face.** ComfyUI can make portraits and scenery. You can keep a favourite portrait, regenerate it, or go back to an older version. The Windows Control Panel starts and stops the bridge, shows service health, and keeps test and live profiles separate. In Foundry you can choose different installed AI models for narration, planning, and memory.
+
+## A look at Circe
+
+![Circe Control Panel showing its services](docs/screenshots/control-panel.png)
+
+![A Foundry merchant window with demo stock and prices](docs/screenshots/merchant.png)
+
+![Circe Combat Actions showing a targeted Strike in Foundry](docs/screenshots/combat.png)
+
+## How it fits together
+
+**Ollama** runs the AI models on your machine, and **Python** connects them to Foundry. Circe saves campaign history in **SQLite**. If you set up an embedding model, optional **LanceDB** helps her find older memories by meaning. **Obsidian** can show the notes she exports, and **ComfyUI** handles the optional artwork.
+
+There’s no paid cloud AI subscription to sign up for. You’ll need your own Foundry licence, local models, rulebooks, and any artwork models or other resources you want to use.
 
 ## Want to try it?
 
-It’s still very much in development, so expect bugs and things that don’t quite work yet. Grab a build from [Releases](https://github.com/thepuppeh/Circe-Gm/releases) and follow the [installation guide](INSTALL.txt).
+The packaged Control Panel is for 64-bit Windows. You’ll need Python 3.10 or later, Ollama, Foundry VTT with the PF2e system, and Foundry 14 for the combat panel. I’d start with a smaller model on a machine with **16 GB of RAM**, and aim for **32 GB** if you want to run larger models or use artwork as well. A compatible GPU helps with local models and is especially useful for ComfyUI. The [installation guide](INSTALL.txt) has the setup steps.
 
-[Control Panel](CONTROL-PANEL.md) · [Playing with Circe](docs/GAMEPLAY.md) · [Technical notes](docs/TECHNICAL.md) · [Changelog](CHANGELOG.md)
+## What’s next?
 
-If you’re interested in the project or just want to hang around and see where it goes, [I’ve got a Discord too](https://discord.gg/JpqAFunSU6).
+Tactical NPC combat AI is next. For now I use the Foundry controls to run enemy turns. Natural-language mechanical actions are still experimental, and I adjudicate things like cover, special visibility, and more involved combat effects at the table. After combat, I’d like to tackle independent NPCs, settlements, factions, and economies.
+
+![Dark pink roadmap showing Phase 4C.3 and future plans for Circe](docs/roadmap.png)
+
+If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
+
+[Gameplay guide](docs/GAMEPLAY.md) · [Control Panel](CONTROL-PANEL.md) · [Technical notes](docs/TECHNICAL.md) · [Changelog](CHANGELOG.md)
 
 [AGPL-3.0 licence](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)

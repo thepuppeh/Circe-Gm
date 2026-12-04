@@ -1,11 +1,11 @@
-# Circe GM v10.1.0-dev.11
+# Circe GM v10.1.0-dev.12
 
-Combat has actions now. I added a small Foundry panel to spend actions, move with Stride or Step, and confirm reactions. Foundry still runs initiative and turn order.
+Circe can finally roll a Strike in combat. Pick a token, choose a melee weapon, ranged weapon, or unarmed attack in the combat panel, and Foundry rolls against that target’s AC. The panel tracks your actions and multiple attack penalty, handles ammunition and standard reloads, and applies basic damage through PF2e.
 
-I tested splitting one Stride across several drags, alternating diagonals, difficult terrain, and resuming movement after a full restart. I also fixed a bug where Stunned could hide the remaining action loss from Slowed.
+I tried this with several actors and weapons, including an off-turn Reactive Strike and a crossbow right at its maximum range. I also restarted Foundry and checked that actions, MAP, HP, and ammunition were still where I’d left them.
 
-The action panel requires Foundry 14. The active GM uses it to spend actions and move enrolled tokens. Players can see their budgets and end their turns in the tracker. Reaction triggers are GM-confirmed. Attacks, damage and automatic reaction effects are still ahead.
+I’m still running the enemies myself. The GM confirms reaction triggers and handles things like cover, visibility, and splash. Tactical NPC combat AI is next.
 
-Grab the Windows ZIP to try it. The standalone Control Panel is unsigned, and the roadmap is available separately.
+Grab the Windows ZIP to try it. The standalone Control Panel is unsigned, and there’s a full-size roadmap PNG among the downloads.
 
-[Windows setup](INSTALL.txt) · [Combat smoke test](docs/COMBAT-SMOKE-TEST.md) · [Changelog](CHANGELOG.md)
+[Windows setup](INSTALL.txt) · [Combat walkthrough](docs/COMBAT-SMOKE-TEST.md) · [Changelog](CHANGELOG.md)

@@ -8,6 +8,8 @@ Pathfinder is a trademark of Paizo Inc. Circe GM is an independent, unofficial p
 
 The Circe Foundry module calls the installed PF2e system's APIs and looks up items in its compendiums. The PF2e system software is under Apache-2.0. Paizo content in that system has separate terms. Foundry VTT, the compendiums, rulebook PDFs, and Foundry-provided icon fonts are separate from Circe's source and desktop executable. Rights to use them come from their respective providers. [PF2e software licence](https://github.com/foundryvtt/pf2e/blob/master/LICENSE) · [Foundry VTT agreement](https://foundryvtt.com/article/license/) · [Font Awesome licence](https://fontawesome.com/license/free)
 
+The documentation screenshots show Circe running in Foundry VTT with the installed Pathfinder 2e system. The native item icons in the merchant screenshot belong to their respective rights holders.
+
 ## User-installed bridge and service dependencies
 
 | Component | Use and terms |

@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.12
+
+- Bridge `10.1.0-dev.12`, Foundry module `9.9.0`.
+- Use the combat panel to roll ready PF2e melee, ranged and unarmed Strikes against a targeted token. Foundry resolves AC, degree of success, range penalties and typed damage.
+- Track multiple attack penalties with the existing action budget. Record already resolved attack-trait activities and confirm eligible off-turn Reactive Strikes.
+- Handle compatible ammunition and standard reloads on the native weapon. Keep interrupted operations for GM review so they cannot replay after a restart.
+- Verified off-turn Reactive Strike for a PC and an NPC, and the crossbow's exact maximum-range boundary, in Foundry.
+- See the [Smoke-test walkthrough](docs/COMBAT-SMOKE-TEST.md#test-strikes-and-damage) for setup and current limits.
+
 ## v10.1.0-dev.11
 
 - Bridge `10.1.0-dev.11`, Foundry module `9.8.0`.
