@@ -1,7 +1,9 @@
 # Circe GM v10.1.0-dev.9
 
-I’ve added a Windows Control Panel for managing the local bridge, keeping test and live profiles separate, and checking the local services when needed. SQLite still holds your campaign data. You can add EmbeddingGemma and LanceDB for semantic search.
+I added a little Windows app so I don’t have to mess around with command prompts every time I want to play. It starts the bridge, checks what’s running, and keeps test games separate from regular ones.
 
-The Foundry shopping window has Buy and Sell tabs, searchable item lists, quantities and native compendium links. I verified buying, selling, stock checks and insufficient funds in Foundry. Natural-language trading is still experimental, so use the shop window when a purchase or sale matters. Combat and initiative are next.
+Foundry also has a shop window now. You can browse stock, buy and sell, and see the prices before you trade. Stick with the shop window for now. Buying and selling through chat is still experimental.
 
-Read [the Windows setup guide](INSTALL.txt) and [the changelog](CHANGELOG.md) for details. Install Foundry, the PF2e system, models and optional artwork tools separately. Add only rulebooks you have permission to use.
+Grab the Windows ZIP if you’re setting up Circe for the first time. The standalone Control Panel EXE is unsigned. I’ve also put the roadmap up as a separate download. Combat is next.
+
+[Windows setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
