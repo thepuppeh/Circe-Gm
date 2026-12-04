@@ -1,11 +1,11 @@
-# Circe GM v10.1.0-dev.10
+# Circe GM v10.1.0-dev.11
 
-Combat has a starting point now. I can set up an encounter from tokens already on the map, then use Foundry’s usual tracker for initiative and turns. I checked Perception and Stealth initiative, both player and GM turn controls, and restarting mid-fight.
+Combat has actions now. I added a small Foundry panel to spend actions, move with Stride or Step, and confirm reactions. Foundry still runs initiative and turn order.
 
-I also fixed the Smoke-test updater after it skipped a file the bridge needed to start. The ZIP and Control Panel now use the same file list. The panel tries a startup with disposable data and puts the previous code back if that check fails.
+I tested splitting one Stride across several drags, alternating diagonals, difficult terrain, and resuming movement after a full restart. I also fixed a bug where Stunned could hide the remaining action loss from Slowed.
 
-This is the foundation for combat. Attacks, reactions and action costs are still ahead. Suggestions from narration need GM approval, and the token tool is there when Circe is unsure who should be in the fight.
+The action panel requires Foundry 14. The active GM uses it to spend actions and move enrolled tokens. Players can see their budgets and end their turns in the tracker. Reaction triggers are GM-confirmed. Attacks, damage and automatic reaction effects are still ahead.
 
-Grab the Windows ZIP to try it. The standalone Control Panel EXE is unsigned, and the roadmap is available separately.
+Grab the Windows ZIP to try it. The standalone Control Panel is unsigned, and the roadmap is available separately.
 
 [Windows setup](INSTALL.txt) · [Combat smoke test](docs/COMBAT-SMOKE-TEST.md) · [Changelog](CHANGELOG.md)

@@ -1,0 +1,26 @@
+.circe-combat-actions {
+  position: fixed;
+  top: 5rem;
+  left: 4.25rem;
+  z-index: 80;
+  width: min(390px, calc(100vw - 5.5rem));
+  max-height: 80vh;
+  overflow: auto;
+  padding: .8rem;
+  border: 1px solid #aa728d;
+  border-radius: .55rem;
+  background: #251822;
+  color: #fff3f9;
+  box-shadow: 0 4px 16px #0008;
+}
+.circe-combat-actions .circe-combat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  align-items: center;
+  margin-bottom: .35rem;
+}
+.circe-combat-actions strong { flex: 1; }
+.circe-combat-actions button { min-width: max-content; }
+.circe-combat-actions input, .circe-combat-actions select { max-width: 100%; }
+.circe-combat-actions details > * { margin-top: .35rem; }

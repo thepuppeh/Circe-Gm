@@ -3,10 +3,10 @@ import {executeInventory, inventoryReceipt, inventorySnapshot, parseInventoryCom
 import {formatCurrency, merchandisePrice} from "./currency.mjs";
 import {merchantWindowClass} from "./merchant-window.mjs";
 import {eligibleMerchandise} from "./merchant-stock.mjs";
-import {encounterCandidates, encounterSnapshot, observeEncounter, prepareEncounter} from "./combat.mjs";
+import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.7.0";
+const MODULE_VERSION = "9.8.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -1274,21 +1274,17 @@ async function reopenShop() {
     await openShop(actor,campaign,await requestShop(actor,campaign));
 }
 
-function encounterScene() {
-    return game.scenes?.viewed ?? globalThis.canvas?.scene;
-}
-
 let encounterRevision = 0;
 for (const event of ["createCombat", "updateCombat", "deleteCombat", "createCombatant", "updateCombatant", "deleteCombatant"]) {
     Hooks.on(event, document => {
         const encounter = document.parent ?? document;
         const sceneId = encounter.scene?.id ?? encounter.scene;
-        if (!sceneId || sceneId === encounterScene()?.id) encounterRevision += 1;
+        if (!sceneId || sceneId === encounterScene(game)?.id) encounterRevision += 1;
     });
 }
 
 function combatView(actor) {
-    return {...observeEncounter(game.combat, encounterScene()?.id, actor, game.world?.id), revision:encounterRevision};
+    return {...observeEncounter(viewedEncounter(game), encounterScene(game)?.id, actor, game.world?.id), revision:encounterRevision};
 }
 
 function encounterChanged(previous, actor) {
@@ -1299,13 +1295,13 @@ function encounterChanged(previous, actor) {
 
 async function prepareSelectedEncounter() {
     const tokenIds = (globalThis.canvas?.tokens?.controlled ?? []).map(token => token.document.id);
-    await prepareEncounter({game, scene:encounterScene(), tokenIds,
+    await prepareEncounter({game, scene:encounterScene(game), tokenIds,
         CombatDocument:CONFIG.Combat.documentClass});
     ui.notifications.info("Combatants are ready in Foundry’s combat tracker.");
 }
 
 async function confirmEncounter(proposal, actor, requestScene) {
-    const scene = encounterScene();
+    const scene = encounterScene(game);
     if (!scene || proposal?.scene !== scene.id || requestScene !== scene.id || combatView(actor).state !== "none" ||
         typeof proposal.evidence !== "string" || !Number.isSafeInteger(proposal.turn) || proposal.turn < 1 ||
         !Array.isArray(proposal.opponents) || proposal.opponents.length < 1 || proposal.opponents.length > 6 ||
@@ -1334,7 +1330,7 @@ async function confirmEncounter(proposal, actor, requestScene) {
     if (!accepted) return;
     try {
         if (!validTokens() || getActiveActor().uuid !== actor.uuid) throw new Error("The suggested combatants changed.");
-        await prepareEncounter({game, scene:encounterScene(), tokenIds:ids,
+        await prepareEncounter({game, scene:encounterScene(game), tokenIds:ids,
             expected:{scene:scene.id,combat:null}, CombatDocument:CONFIG.Combat.documentClass,
             origin:{campaign:game.world.id,turn:proposal.turn,opponents:proposal.opponents}});
         ui.notifications.info("Roll initiative in Foundry’s combat tracker.");
@@ -1369,11 +1365,11 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
     const models = modelSettings();
     const displayed = displayedMerchandise.get(actor?.uuid) ?? actor?.getFlag(MODULE_ID,"displayedMerchandise");
     const actionActors = snapshotActionActors(actor,displayed?.merchant);
-    const scene = encounterScene();
+    const scene = encounterScene(game);
     const combatBefore = combatView(actor);
     const combatSuggestions = game.user.isGM === true && game.users.activeGM?.id === game.user.id &&
         game.settings.get(MODULE_ID,"combatSuggestions") === true;
-    const combatState = encounterSnapshot(game.combat, scene?.id, actor, campaign);
+    const combatState = encounterSnapshot(viewedEncounter(game), scene?.id, actor, campaign);
     const combatCandidates = combatSuggestions && combatState.state === "none" ?
         encounterCandidates(scene?.tokens?.contents ?? [], actor) : undefined;
     let response, request, indicator;

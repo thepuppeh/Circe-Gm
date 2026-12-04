@@ -2,15 +2,17 @@
   "id": "circe-pf2e-gm",
   "title": "Circe PF2e GM",
   "description": "Local AI Gamemaster for PF2e: direct chat, memory, Obsidian evidence and automatic cached illustrations.",
-  "version": "9.7.0",
+  "version": "9.8.0",
   "compatibility": {
     "minimum": "13",
     "verified": "13"
   },
   "esmodules": [
-    "circe-gm.mjs"
+    "circe-gm.mjs",
+    "combat-actions-ui.mjs"
   ],
   "styles": [
-    "merchant-window.css"
+    "merchant-window.css",
+    "combat-actions.css"
   ]
 }

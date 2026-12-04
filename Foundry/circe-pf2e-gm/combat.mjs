@@ -11,6 +11,20 @@ function inScene(combat, sceneId) {
     return combat && (!sceneOf(combat) || sceneOf(combat) === sceneId);
 }
 
+export function encounterScene(game) {
+    return game.scenes?.viewed ?? globalThis.canvas?.scene;
+}
+
+export function viewedEncounter(game, sceneId = encounterScene(game)?.id) {
+    const combat = game.combat;
+    return inScene(combat, sceneId) ? combat : null;
+}
+
+export function encounterState(combat) {
+    if (!combat) return "none";
+    return combat.started ? "active" : "preparing";
+}
+
 function represents(combatant, actor) {
     if (!actor) return false;
     if (actor.isToken) return combatant.actor?.uuid === actor.uuid;
@@ -29,7 +43,7 @@ export function observeEncounter(combat, sceneId, actor, campaign) {
     }));
     const saved = combat.flags?.[MODULE_ID]?.origin;
     return {
-        scene:sceneId ?? "", id:combat.id, state:combat.started ? "active" : "preparing",
+        scene:sceneId ?? "", id:combat.id, state:encounterState(combat),
         round:combat.round ?? 0, turn:combat.turn ?? null,
         current:visible(current) ? current.name ?? current.actor?.name : null,
         participating:bound.length > 0,
@@ -38,7 +52,7 @@ export function observeEncounter(combat, sceneId, actor, campaign) {
         // A private signature is used only on the client to reject an outdated operation.
         key:JSON.stringify([sceneId, combat.id, combat._stats?.createdTime, combat.round, combat.turn, current?.id,
             participants.map(entry => [entry.id, entry.tokenId, entry.initiative])]),
-        ...(saved?.campaign === campaign && Number.isSafeInteger(saved.turn) ? {originTurn:saved.turn} : {}),
+        ...(saved && saved.campaign === campaign && Number.isSafeInteger(saved.turn) ? {originTurn:saved.turn} : {}),
     };
 }
 

@@ -2,6 +2,17 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.11
+
+- Bridge `10.1.0-dev.11`, Foundry module `9.8.0`.
+- Added an opt-in combat panel for free actions, activities costing one to three actions, and reactions. Actions and reactions refresh on each combatant's own turn and survive reloads.
+- Added Stride and Step using the PF2e sheet's land Speed and Foundry's movement measurements. One Stride can cover several token drags. The GM can reposition a token separately.
+- Added Quickened restrictions and Slowed and Stunned budgets. The GM can confirm a reaction from an owned ability after verifying its trigger.
+- Use the same tracker-selected encounter for combat status and the action panel, including started encounters whose native active flag is clear.
+- Confirm token movement against Foundry's saved position so an in-progress canvas animation cannot close a legal Stride or Step.
+- Count Slowed when PF2e suppresses its badge under Stunned, so both conditions share the correct action loss.
+- Verified action costs and resets, modified budgets, off-turn reactions, diagonal and difficult-terrain movement, GM repositioning, and full restart recovery in Foundry. Separate-player permissions have automated coverage. See the [Smoke-test walkthrough](docs/COMBAT-SMOKE-TEST.md).
+
 ## v10.1.0-dev.10
 
 - Bridge `10.1.0-dev.10`, Foundry module `9.7.0`.

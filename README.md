@@ -14,9 +14,9 @@ There’s also a desktop control panel so you don’t have to mess around with c
 
 ## What’s next?
 
-Combat has a starting point now. Initiative and turns run through Foundry. There’s still a lot of combat to build before I get to a proper world simulation with independent NPCs, settlements, factions, economies, and all that fun stuff.
+Foundry handles initiative and turns, and I’ve added a panel for actions, Stride, Step and reactions. There’s still a lot of combat to build before I get to a proper world simulation with independent NPCs, settlements, factions, economies, and all that fun stuff.
 
-![Circe GM roadmap for dev.10. Encounter setup and initiative are verified. Combat actions and living-world simulation are planned.](docs/roadmap.png)
+![Circe GM roadmap for dev.11. Initiative, actions, movement and reactions are in. More combat mechanics and the world simulation are still ahead.](docs/roadmap.png)
 
 ## Want to try it?
 

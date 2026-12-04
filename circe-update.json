@@ -37,6 +37,9 @@
     ],
     "foundry": [
       "circe-gm.mjs",
+      "combat-actions-ui.mjs",
+      "combat-actions.css",
+      "combat-actions.mjs",
       "combat.mjs",
       "currency.mjs",
       "inventory.mjs",
