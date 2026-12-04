@@ -47,7 +47,9 @@
       "merchant-stock.mjs",
       "merchant-window.css",
       "merchant-window.mjs",
-      "module.json"
+      "module.json",
+      "tactical-foundry.mjs",
+      "tactical-npc.mjs"
     ]
   }
 }

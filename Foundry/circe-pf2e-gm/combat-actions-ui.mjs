@@ -5,6 +5,9 @@ import {
 } from "./combat-actions.mjs";
 import { dealStrikeDamage, degrees, prepareStrike, preparedStrikes, reloadOptions, rollStrike, strikeVariant } from "./combat-strikes.mjs";
 
+import { hasTacticalTarget, mayTriggerReactiveStrike, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
+import { canAdvanceAutomatically, mayAutomate, tacticalModes, tacticalProfiles } from "./tactical-npc.mjs";
+
 const MODULE = "circe-pf2e-gm";
 let panel;
 let mechanics = Promise.resolve();
@@ -13,6 +16,11 @@ const pendingMoves = new Map();
 let reposition = null;
 let selection = "";
 let status = "";
+let tacticalTimer;
+let tacticalBusy = false;
+let tacticalHold = false;
+let tacticalOffer = null;
+let tacticalReasoning = [];
 const selectedStrikes = new Map();
 
 function writer() {
@@ -36,7 +44,9 @@ function serialize(fn) {
   }).catch(notify).finally(() => {
     queued -= 1;
     render();
+    scheduleTactics();
   });
+  return mechanics;
 }
 
 function update(combat, ledger) {
@@ -79,7 +89,7 @@ function command(kind, id, fields = {}, observation) {
   const sequence = read(combat)?.sequence;
   const request = { ...fields, kind, actor: id, turn: turn.key, sequence,
     id: fields.id ?? foundry.utils.randomID() };
-  serialize(async () => {
+  const pending = serialize(async () => {
     if (viewedEncounter(game) !== combat || !read(combat)) throw new Error("The encounter changed.");
     const context = getContext(combat, id);
     if (!context.combatant) throw new Error("That combatant is no longer in the encounter.");
@@ -89,6 +99,7 @@ function command(kind, id, fields = {}, observation) {
     status = "";
   });
   render();
+  return pending;
 }
 
 function currentTarget() {
@@ -105,16 +116,18 @@ function combatOperation(id, kind, key, details = {}) {
   const combat = viewedEncounter(game);
   const initial = read(combat);
   const stampedTurn = encounterTurn(combat);
-  const target = kind === "strike" ? currentTarget() : null;
+  const automatic = details.tactical;
+  const target = kind === "strike" ? (automatic ? details.target : currentTarget()) : null;
+  const targetMatches = () => automatic ? target?.parent?.tokens.get(target.id) === target : currentTarget()?.uuid === target?.uuid;
   if (!writer() || queued || pendingMoves.size || !stampedTurn || !initial) return;
   const request = {
     kind, actor: id, id: foundry.utils.randomID(), turn: stampedTurn.key, sequence: initial.sequence,
-    reactionItem: details.reactionItem, event: details.event,
+    reactionItem: details.reactionItem, event: details.event, tactical: Boolean(automatic),
   };
-  serialize(async () => {
+  const pending = serialize(async () => {
     const isCurrent = () => viewedEncounter(game) === combat && encounterTurn(combat)?.key === request.turn &&
       read(combat)?.sequence === request.sequence;
-    if (!isCurrent()) throw new Error("The encounter changed. Choose the attack again.");
+    if (!isCurrent() || (automatic && !tacticalContext())) throw new Error("The encounter changed. Choose the attack again.");
     const context = getContext(combat, id);
     const combatant = context.combatant;
     if (!combatant?.actor) throw new Error("The attacking combatant is no longer available.");
@@ -124,10 +137,15 @@ function combatOperation(id, kind, key, details = {}) {
     if (kind === "strike" && !measuredScene(canvas.scene)) {
       throw new Error("Strikes require a PF2e scene measured in feet.");
     }
-    const plan = () => prepareStrike({ combat, combatant, target, key, count, scene: canvas.scene });
+    const plan = () => {
+      if (automatic && !hasTacticalTarget(combat,combatant,target,canvas)) {
+        throw new Error("The intended opponent is no longer a visible foe.");
+      }
+      return prepareStrike({ combat, combatant, target, key, count, scene: canvas.scene });
+    };
     let strike, reload, supply;
     if (kind === "strike") {
-      if (!target || currentTarget()?.uuid !== target.uuid) throw new Error("Target exactly one token in Foundry.");
+      if (!target || !targetMatches()) throw new Error("Target exactly one token in Foundry.");
       strike = plan();
       if (isReaction) {
         const trigger = previous.events.find(event => event.id === request.event && event.sequence === previous.sequence);
@@ -157,7 +175,7 @@ function combatOperation(id, kind, key, details = {}) {
     };
     let issued = false;
     try {
-      if (!isCurrent()) throw new Error("The turn changed before the operation could run.");
+      if (!isCurrent() || (automatic && !tacticalContext())) throw new Error("The turn or automation mode changed before execution.");
       if (kind === "reload") {
         const fresh = reloadOptions(preparedStrikes(combatant.actor).find(candidate => candidate.key === key), combatant.actor);
         const ammo = fresh?.choices.find(item => item.id === supply.id);
@@ -171,7 +189,7 @@ function combatOperation(id, kind, key, details = {}) {
         await finish("complete", { summary: "Reloaded", cost: request.cost });
       } else {
         const checked = plan();
-        if (currentTarget()?.uuid !== target.uuid || checked.originPosition !== strike.originPosition ||
+        if (!targetMatches() || checked.originPosition !== strike.originPosition ||
             checked.targetPosition !== strike.targetPosition || checked.targetActor !== strike.targetActor) {
           throw new Error("Targeting or token position changed before the Strike.");
         }
@@ -183,12 +201,13 @@ function combatOperation(id, kind, key, details = {}) {
         }
         const result = {
           degree: attack.degree, total: attack.roll.total, dc: attack.dc, message: attack.message.id, distance: checked.distance,
+          private: attack.message.blind || Boolean(attack.message.whisper?.length),
         };
         if (attack.degree < 2 || checked.item.dealsDamage === false) {
           await finish("complete", result);
         } else {
           try {
-            const targetStillValid = () => isCurrent() && currentTarget()?.uuid === target.uuid &&
+            const targetStillValid = () => isCurrent() && targetMatches() &&
               tokenAnchor(checked.origin) === checked.originPosition && tokenAnchor(target) === checked.targetPosition &&
               target.parent.tokens.get(target.id) === target && target.actor?.uuid === checked.targetActor;
             await finish("complete", { ...result, ...await dealStrikeDamage(checked, attack, targetStillValid) });
@@ -205,6 +224,7 @@ function combatOperation(id, kind, key, details = {}) {
     }
   });
   render();
+  return pending;
 }
 
 function acknowledgeInterrupted(combat) {
@@ -279,6 +299,227 @@ function strikeControls(combat, ledger, context, id, editable, active, canAct) {
     button(line, "Confirm Reactive Strike",
       () => combatOperation(id, "strike", picked.value, { event: trigger.value, reactionItem: reaction.id }),
       available && Boolean(entry?.reaction) && mayAct(entry, context.conditions));
+  }
+}
+
+function npcEligible(combatant, enrolled) {
+  return mayAutomate(combatant,enrolled,game.settings.get(MODULE,"playerActorId"),Array.from(game.users),
+    CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
+}
+
+function tacticalContext() {
+  const combat = viewedEncounter(game);
+  const ledger = read(combat);
+  const turn = encounterTurn(combat);
+  const profile = ledger?.tactics?.profiles[turn?.id];
+  const combatant = turn && combat.combatants.get(turn.id);
+  if (!writer() || tacticalHold || game.paused || !measuredScene(canvas.scene) || !canvas.ready ||
+      !turn || ledger?.turn?.key !== turn.key || turn.round < ledger.newestRound ||
+      !ledger.tactics || ledger.tactics.mode === "manual" || ledger.tactics.paused ||
+      combatant?.token?.parent !== canvas.scene || !npcEligible(combatant,profile)) return null;
+  return {combat, ledger, turn, profile, context:getContext(combat,turn.id)};
+}
+
+function tacticalStamp({combat,turn,ledger}) {
+  return [combat.id,turn.key,ledger.sequence].join(":");
+}
+
+function scheduleTactics() {
+  if (tacticalTimer || tacticalBusy || queued || pendingMoves.size || !game.ready) return;
+  if (!tacticalContext()) {
+    tacticalOffer = null;
+    return;
+  }
+  tacticalTimer = setTimeout(() => {
+    tacticalTimer = null;
+    void considerTactics();
+  },50);
+}
+
+function describeOption(option) {
+  if (option.kind === "strike") return option.label + " against " + option.target.name;
+  if (option.kind === "reload") return "Reload " + option.label;
+  if (option.kind === "end") return "End turn";
+  return (option.kind === "step" ? "Step" : "Stride") + " · " + option.distance + " ft";
+}
+
+function chooseTactic(state) {
+  const options = availableTactics(state);
+  tacticalReasoning = options.slice(0,5).map(option=>describeOption(option) + " · " + option.score.toFixed(1));
+  return options[0] ?? {id:"end",kind:"end"};
+}
+
+function availableTactics({combat,context,ledger,profile}) {
+  return tacticalOptions(combat,context,ledger,canvas,profile);
+}
+
+async function stopTactics(message, id) {
+  tacticalHold = true;
+  tacticalOffer = null;
+  if (id) await command("tactics",id,{paused:true});
+  if (message) notify(message);
+}
+
+async function considerTactics() {
+  const state = tacticalContext();
+  if (!state || tacticalBusy || queued || pendingMoves.size) return;
+  try {
+    const {turn, ledger, context} = state;
+    if (ledger.operation?.status === "pending" || ledger.entries[turn.id]?.movement?.tactical) {
+      await stopTactics("Review the interrupted NPC action before resuming automation.",turn.id);
+      return;
+    }
+    if (ledger.entries[turn.id]?.movement) {
+      await stopTactics("The NPC has a manual movement activity open. Finish it before resuming automation.",turn.id);
+      return;
+    }
+    const option = chooseTactic(state);
+    if (context.token.object?.isAnimating) return scheduleTactics();
+    const reaction = mayTriggerReactiveStrike(state.combat,context,ledger,canvas,option);
+    if (ledger.tactics.mode === "confirm" || reaction) {
+      tacticalOffer = {stamp:tacticalStamp(state), option, reaction};
+      render();
+    } else await executeTactic(state,option);
+  } catch (error) {
+    await stopTactics(error.message,state.turn.id);
+  }
+}
+
+async function finishTacticalTurn(state) {
+  const {combat,turn,context,ledger} = state;
+  const entry = ledger.entries[turn.id];
+  if (!entry?.tacticalNarrated) {
+    await command("tactics-end",turn.id);
+    const notes = entry?.tacticalLog ?? [];
+    const moves = notes.filter(note=>["step","stride"].includes(note.kind));
+    const attacks = notes.filter(note=>note.kind==="strike");
+    const reload = notes.some(note=>note.kind==="reload");
+    const summary = [
+      moves.length && (moves.length===1 && moves[0].kind==="step" ? "steps into a new position" : "moves across the field"),
+      reload && "reloads",
+      attacks.length && (attacks.every(note=>note.target===attacks[0].target)
+        ? "strikes at " + attacks[0].target : "turns their attacks on several foes"),
+    ].filter(Boolean);
+    if (summary.length && !context.combatant.hidden && !context.token.hidden &&
+        tacticalContext()?.combat === combat && encounterTurn(combat)?.key === turn.key) {
+      const line = document.createElement("p");
+      line.textContent = context.combatant.name + " " + game.i18n.getListFormatter({type:"conjunction"}).format(summary) + ".";
+      await ChatMessage.create({speaker:ChatMessage.getSpeaker({token:context.token}),content:line.outerHTML});
+    }
+  }
+  const current = tacticalContext();
+  if (current && tacticalStamp(current) === tacticalStamp(state) && read(combat).entries[turn.id]?.tacticalNarrated) {
+    if (current.ledger.tactics.mode === "automatic" && !canAdvanceAutomatically(combat.turns,turn.id,
+      member=>npcEligible(member,current.ledger.tactics.profiles[member.id]))) {
+      await stopTactics("This round has no manually controlled combatant left. Use the tracker to advance before resuming automation.",turn.id);
+      return;
+    }
+    await combat.nextTurn();
+  }
+}
+
+async function executeTactic(state, option, approved = false) {
+  if (tacticalBusy || queued || pendingMoves.size) return;
+  tacticalBusy = true;
+  tacticalOffer = null;
+  const {combat,turn,context} = state;
+  const isCurrent = () => {
+    const now = tacticalContext();
+    return now && tacticalStamp(now) === tacticalStamp(state);
+  };
+  try {
+    if (!isCurrent()) return;
+    if (!approved && mayTriggerReactiveStrike(combat,context,read(combat),canvas,option)) return;
+    if (option.kind === "end") {
+      await finishTacticalTurn(state);
+    } else if (option.kind === "strike" || option.kind === "reload") {
+      const before = read(combat).operation?.id;
+      await combatOperation(turn.id,option.kind,option.key,{tactical:true,target:option.target,ammo:option.ammo});
+      const operation = read(combat)?.operation;
+      if (isCurrent() && (operation?.id === before || operation?.status !== "complete")) {
+        throw new Error("NPC operation needs GM review. Automation is paused.");
+      }
+    } else {
+      const {token} = context;
+      const requestId = foundry.utils.randomID();
+      if (!measureTacticalPath(token,option.path,context,read(combat).entries[turn.id],option.kind,canvas)) {
+        throw new Error("The NPC’s path changed before movement.");
+      }
+      const last = option.path.at(-1);
+      const visits = read(combat).entries[turn.id].tacticalLog?.length ?? 0;
+      await command(option.kind,turn.id,{id:requestId,tactical:true});
+      if (!isCurrent() || read(combat).entries[turn.id].movement?.id !== requestId) {
+        if (read(combat)?.entries[turn.id]?.movement?.id === requestId && encounterTurn(combat)?.key === turn.key) {
+          await command("end-movement",turn.id);
+        }
+        return;
+      }
+      const moved = await token.move(option.path,{method:"dragging",animate:false});
+      await mechanics;
+      const result = token.toObject();
+      if (moved !== true || result.x !== last.x || result.y !== last.y ||
+          read(combat)?.entries[turn.id]?.tacticalLog?.length !== visits+1) {
+        throw new Error("Foundry did not verify the NPC’s planned movement. Review its position before resuming.");
+      }
+    }
+  } catch (error) {
+    await stopTactics(error.message,viewedEncounter(game)===combat ? turn.id : null);
+  } finally {
+    tacticalBusy = false;
+    render();
+    scheduleTactics();
+  }
+}
+
+function confirmTactic() {
+  const state = tacticalContext();
+  const offer = tacticalOffer;
+  if (!offer || !state || tacticalStamp(state)!==offer.stamp ||
+      (state.ledger.tactics.mode!=="confirm" && !offer.reaction)) return;
+  const current = chooseTactic(state);
+  const reaction = mayTriggerReactiveStrike(state.combat,state.context,state.ledger,canvas,current);
+  if (current.id !== offer.option.id || reaction !== offer.reaction ||
+      JSON.stringify(current.path) !== JSON.stringify(offer.option.path)) {
+    tacticalOffer = {stamp:tacticalStamp(state),option:current,reaction};
+    render();
+    scheduleTactics();
+    return;
+  }
+  void executeTactic(state,current,true);
+}
+
+function tacticalControls(ledger, id, context) {
+  const line = row();
+  const config = ledger.tactics;
+  const mode = select(line,"NPC automation mode",tacticalModes.map(value=>[value,value[0].toUpperCase()+value.slice(1)]),
+    config?.mode ?? "manual");
+  mode.addEventListener("change",()=>{
+    tacticalHold = false;
+    tacticalOffer = null;
+    void command("tactics",id,{mode:mode.value,paused:false});
+  });
+  const held = tacticalHold || config?.paused;
+  button(line,held ? "Resume NPC automation" : "Pause NPC automation",()=>{
+    if (!held) { tacticalHold=true; tacticalOffer=null; }
+    else tacticalHold=false;
+    void command("tactics",id,{paused:!held});
+  },config?.mode!=="manual" && Boolean(config));
+  if (npcEligible(context.combatant,true)) {
+    const profile = select(line,"NPC tactical profile",[["","Manual control"],...tacticalProfiles.map(value=>[value,
+      value==="native" ? "Use NPC intelligence" : value[0].toUpperCase()+value.slice(1)])],config?.profiles[id]);
+    profile.addEventListener("change",()=>{ void command("tactics",id,{profile:profile.value}); });
+  }
+  if (tacticalOffer && (config?.mode === "confirm" || tacticalOffer.reaction) && !held) {
+    const proposal = row();
+    node("span",describeOption(tacticalOffer.option),proposal);
+    if (tacticalOffer.reaction) node("span","Possible Reactive Strike. Check reactions before approving.",proposal);
+    button(proposal,"Approve NPC action",confirmTactic,!queued && !tacticalBusy);
+  }
+  if (config?.mode && config.mode!=="manual") {
+    const debug = node("details","",panel);
+    node("summary","NPC tactical diagnostics",debug);
+    const details = tacticalReasoning.length ? tacticalReasoning.join(" | ") : "No available tactical action.";
+    node("p",details,debug);
   }
 }
 
@@ -472,6 +713,7 @@ function render() {
     node("p", "Ask the active GM to spend actions and move combat tokens. End your turn in Foundry's tracker.", panel);
     return;
   }
+  tacticalControls(ledger,id,context);
   const actions = row();
   for (const [cost, label] of [[0, "Free"], [1, "1 action"], [2, "2 actions"], [3, "3 actions"]]) {
     button(actions, label, () => command("activity", id, { cost }), canAct && (cost <= entry.normal || (cost === 1 && entry.extra && ledger.quickened[id] === "any")));
@@ -559,9 +801,12 @@ function refreshEncounter() {
     panelEncounter = combat;
     selection = "";
     reposition = null;
+    tacticalHold = false;
+    tacticalOffer = null;
   }
   if (combat) reconcile(combat);
   render();
+  scheduleTactics();
 }
 
 for (const hook of ["createCombat", "deleteCombat", "canvasReady"]) Hooks.on(hook, refreshEncounter);
@@ -586,6 +831,7 @@ function actorUpdated(actor) {
   const combat = viewedEncounter(game);
   if (actor === combat?.combatant?.actor && combat) reconcile(combat);
   if (panel) render();
+  scheduleTactics();
 }
 
 for (const hook of ["createItem", "updateItem", "deleteItem"]) {
@@ -596,6 +842,7 @@ for (const hook of ["createItem", "updateItem", "deleteItem"]) {
 }
 Hooks.on("updateActor", actorUpdated);
 Hooks.on("updateUser", refreshEncounter);
+Hooks.on("pauseGame", () => { render(); scheduleTactics(); });
 Hooks.once("ready", refreshEncounter);
 
 

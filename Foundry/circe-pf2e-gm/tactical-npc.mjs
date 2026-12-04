@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Preferences order actions that the host has already derived from live mechanics.
+export const tacticalModes = ["manual", "confirm", "automatic"];
+export const tacticalProfiles = ["native", "instinctive", "hunter", "trained", "cautious", "bold"];
+
+export function mayAutomate(combatant, enrolled, playerActorId, users, ownerLevel = 3) {
+  const {actor, hidden} = combatant ?? {};
+  if (!enrolled || actor?.type !== "npc" || actor.id === playerActorId || combatant.actorId === playerActorId ||
+      combatant.token?.hidden || hidden || actor.isDead || actor.isMerchant || actor.isLoot || combatant.isDefeated) return false;
+  return !users.some(user => !user.isGM && (user.character?.id === actor.id ||
+    (actor.ownership?.[user.id] ?? actor.ownership?.default ?? 0) >= ownerLevel));
+}
+
+// A fight with no manual participant can complete the round, then waits for
+// the GM. Native turn advancement can skip defeated combatants.
+export function canAdvanceAutomatically(order, currentId, isManaged) {
+  const available = member => member.actor && !member.isDefeated && !member.actor.isDead;
+  const index = order.findIndex(member => member.id === currentId);
+  return index >= 0 && (order.some(member => available(member) && !isManaged(member)) ||
+    order.slice(index + 1).some(available));
+}
+
+export function behavior(profile, intelligence) {
+  if (profile !== "native" && tacticalProfiles.includes(profile)) return profile;
+  if (Number.isFinite(intelligence) && intelligence <= -4) return "instinctive";
+  if (Number.isFinite(intelligence) && intelligence >= 2) return "trained";
+  return "balanced";
+}
+
+export function rankOptions(options, profile, {hp, frightened, actions}) {
+  const retreat = profile !== "bold" && profile !== "instinctive" &&
+    (hp <= (profile === "cautious" ? .55 : .25) || frightened >= 2);
+  const scored = [];
+  for (const option of options) {
+    const {kind, progress = 0, safety = 0, distance = 0, modifier = 0, allyPressure = 0, entersReach, ranged,
+      afterDistance = 0, exposed = false, threatened = false, cost = 1} = option;
+    let score;
+    if (kind === "strike") {
+      score = 45 + modifier - (ranged && threatened ? (profile === "bold" ? 5 : 16) : 0);
+      if (profile === "trained") score += Math.min(allyPressure, 3) * 4;
+      if (profile === "hunter") {
+        score += (option.vulnerable ? 8 : 0) - distance * .25 - Math.min(allyPressure, 3) * 3;
+      }
+      if (profile === "instinctive") score -= distance * .4;
+      if (retreat) score -= 38;
+    } else if (kind === "reload") {
+      score = actions > cost ? 39 : 15;
+      if (retreat || (threatened && profile !== "bold")) score -= 20;
+    } else if (kind === "stride" || kind === "step") {
+      if (retreat && safety >= 5) score = 65 + Math.min(safety, 25) - (exposed ? 15 : 0);
+      else if (option.keepDistance && safety > 0) score = 39 + Math.min(safety, 10) - (kind === "stride" && threatened ? 13 : 0);
+      else if (!retreat && progress > 0 && (!option.holdRange || ["instinctive","bold"].includes(profile))) {
+        score = 15 + Math.min(progress, 25) +
+          (entersReach && actions > 1 ? 12 : 0) - (afterDistance <= 0 ? 10 : 0);
+      } else continue;
+      if (kind === "step" && threatened) score += 9;
+      score -= option.travelCost * .2;
+    } else continue;
+    if (score > 0) scored.push({...option, score});
+  }
+  return scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+}

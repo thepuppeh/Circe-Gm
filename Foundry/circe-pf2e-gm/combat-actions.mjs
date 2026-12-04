@@ -1,4 +1,5 @@
 import { encounterState } from "./combat.mjs";
+import { tacticalModes, tacticalProfiles } from "./tactical-npc.mjs";
 
 export const ACTION_FLAG = "encounterActions";
 const costs = new Set([0, 1, 2, 3]);
@@ -165,7 +166,22 @@ export function applyCommand(previous, command, context) {
     movement: entry.movement, reaction: entry.reaction,
   } : null;
 
-  if (kind === "override") {
+  if (kind === "tactics") {
+    const tactics = ledger.tactics ??= {mode:"manual", paused:false, profiles:{}};
+    if (command.mode !== undefined) {
+      requireRule(tacticalModes.includes(command.mode), "Unknown NPC automation mode.");
+      tactics.mode = command.mode;
+    }
+    if (command.paused !== undefined) tactics.paused = Boolean(command.paused);
+    if (command.profile !== undefined) {
+      requireRule(command.profile === "" || tacticalProfiles.includes(command.profile), "Unknown tactical profile.");
+      if (command.profile) tactics.profiles[command.actor] = command.profile;
+      else delete tactics.profiles[command.actor];
+    }
+  } else if (kind === "tactics-end") {
+    requireRule(isCurrent, "The NPC’s turn changed.");
+    entry.tacticalNarrated = true;
+  } else if (kind === "override") {
     requireRule(command.reason?.trim(), "Enter a reason for the override.");
     requireRule((command.actions === undefined || (current && costs.has(command.actions))) &&
       (command.reaction === undefined || typeof command.reaction === "boolean") &&
@@ -208,12 +224,17 @@ export function applyCommand(previous, command, context) {
       requireRule(observation && entry.movement?.id === command.activity, "That movement activity has closed.");
       const movement = entry.movement;
       validateMovement(entry, { ...context, anchor: observation.before }, observation);
+      if (movement.tactical) {
+        const location = observation.after.split(":").slice(1,3).join(":");
+        entry.tacticalVisited = [...(entry.tacticalVisited ?? []),location];
+        (entry.tacticalLog ??= []).push({kind:movement.kind,distance:observation.distance});
+      }
       movement.used += observation.cost;
       movement.anchor = observation.after;
       if (movement.kind === "stride") {
         addEvent(ledger, { id: command.id, kind: "movement", actor: command.actor, distance: observation.distance });
       }
-      if (movement.kind === "step" || movement.used >= Math.min(movement.limit, speed)) {
+      if (movement.tactical || movement.kind === "step" || movement.used >= Math.min(movement.limit, speed)) {
         entry.movement = null;
         syncStun(entry, conditions);
       }
@@ -228,6 +249,10 @@ export function applyCommand(previous, command, context) {
         requireRule(anchor && speed !== null && speed >= (kind === "step" ? 10 : 1) && !conditions.immobilized,
           "The combatant needs a token, a verified land Speed, and the ability to move.");
         entry.movement = { id: command.id, kind, anchor, used: 0, limit: kind === "step" ? 5 : speed };
+        if (command.tactical) {
+          entry.movement.tactical = true;
+          entry.tacticalVisited ??= [anchor.split(":").slice(1,3).join(":")];
+        }
       }
       if (cost === 1 && entry.extra && extraMatches(ledger.quickened[command.actor], kind)) entry.extra -= 1;
       else {
@@ -242,6 +267,7 @@ export function applyCommand(previous, command, context) {
   if (operation) ledger.operation = {
     id: command.id, kind, actor: command.actor, sequence: ledger.sequence, status: "pending",
     label: command.label, target: command.target, targetName: command.targetName, payment, trigger: command.event,
+    tactical: command.tactical,
   };
   entry.receipts.push(command.id);
   ledger.entries[command.actor] = entry;
@@ -258,6 +284,12 @@ export function finishOperation(previous, id, status, result = {}) {
     Object.assign(ledger.entries[operation.actor], operation.payment);
     const trigger = ledger.events.find(event => event.id === operation.trigger);
     if (trigger) trigger.usedBy = trigger.usedBy.filter(actor => actor !== operation.actor);
+  }
+  if (status === "complete" && operation.tactical && operation.sequence === ledger.sequence && !result.private) {
+    (ledger.entries[operation.actor].tacticalLog ??= []).push({
+      kind:operation.kind, label:operation.label, target:operation.targetName,
+      degree:result.degree, hpLost:result.hpLost,
+    });
   }
   delete ledger.operation.payment;
   ledger.operation = { ...ledger.operation, ...result, status };

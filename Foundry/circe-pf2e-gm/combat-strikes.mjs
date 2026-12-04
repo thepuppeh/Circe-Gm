@@ -31,17 +31,24 @@ function ammoUnits(ammo) {
   return ammo?.uses?.max > 1 ? ammo.uses.value : ammo?.quantity ?? 0;
 }
 
+function ammunitionWeapon(strike) {
+  const item = strike?.item;
+  return item?.type === "melee" && item.isRanged ? item.linkedWeapon : item;
+}
+
 export function ammunition(strike) {
-  const { item } = strike;
+  const item = ammunitionWeapon(strike);
+  if (!item) return { expend: 0 };
   if (item.type !== "weapon" || !item.isRanged || item.system?.ammo?.builtIn) return { expend: 0 };
   const expend = item.system?.expend ?? 0;
   if (!expend) return { expend: 0 };
   const ammo = item.ammo;
-  return { expend, ammo, units: ammoUnits(ammo), loaded: Number(item.system.ammo?.capacity) > 0 };
+  return { expend, ammo, units: ammoUnits(ammo), loaded: Number(item.system.ammo?.capacity) > 0, weapon:item };
 }
 
 export function reloadOptions(strike, actor) {
-  const item = strike?.item;
+  const item = ammunitionWeapon(strike);
+  if (strike?.item.type === "melee" && !item?.isEquipped) return null;
   const cost = Number(item?.reload);
   const capacity = Number(item?.system?.ammo?.capacity);
   if (!item?.isRanged || item.type !== "weapon" || typeof item.attach !== "function" ||
@@ -85,10 +92,14 @@ export function prepareStrike({ combat, combatant, target, key, count, scene }) 
     "PF2e could not verify distance, range or reach.");
   requireRule(distance <= max, ranged ? `Target is out of range (${distance} ft, maximum ${max} ft).`
     : `Target is beyond melee reach (${distance} ft, reach ${max} ft).`);
+  if (ranged && item.type === "melee" && item.linkedWeapon) {
+    requireRule(item.linkedWeapon.isEquipped && item.linkedWeapon.handsHeld > 0,
+      "The NPC’s linked ranged weapon is not held.");
+  }
   const ammo = ammunition(strike);
   requireRule(ammo.expend <= ammo.units || !ammo.expend, ammo.loaded || Number(item.reload) > 0
     ? "This weapon needs compatible loaded ammunition. Reload before firing." : "Select compatible ammunition on the PF2e sheet.");
-  requireRule(!ammo.ammo || ammo.ammo.isAmmoFor?.(item) !== false, "The selected ammunition is incompatible.");
+  requireRule(!ammo.ammo || ammo.ammo.isAmmoFor?.(ammo.weapon) !== false, "The selected ammunition is incompatible.");
   const { index, variant } = strikeVariant(strike, count);
   requireRule(variant, "PF2e did not prepare a Strike with this multiple attack penalty.");
   return {
@@ -127,6 +138,17 @@ export async function rollStrike(strike, id) {
     const degree = roll.degreeOfSuccess ?? roll.options?.degreeOfSuccess;
     requireRule(Number.isInteger(degree) && degree >= 0 && degree <= 3 && Number.isFinite(roll.total),
       "PF2e did not return a verified attack result.");
+    // NPC statblock Strikes don't consume physical ammunition. An explicitly
+    // linked native weapon does, using PF2e's item mutation after a verified roll.
+    const { ammo } = strike;
+    if (strike.item.type === "melee" && ammo?.expend) {
+      const {weapon, units, expend, ammo:supply} = ammo;
+      requireRule(weapon.ammo?.id === supply.id && ammoUnits(weapon.ammo) === units &&
+        typeof weapon.consumeAmmo === "function", "The NPC’s ammunition changed during the Strike.");
+      await weapon.consumeAmmo();
+      const remaining = (supply.parentItem ? weapon.subitems : weapon.actor.items).get(supply.id);
+      requireRule(ammoUnits(remaining) === units - expend, "Foundry did not verify NPC ammunition consumption.");
+    }
     return { roll, message, degree, dc: message.flags.pf2e.context.dc.value };
   } finally {
     Hooks.off("createChatMessage", listener);

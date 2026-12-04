@@ -65,3 +65,24 @@ Use the active GM client and a disposable encounter on a scene measured in feet.
 The panel handles ready PF2e Strikes and standard reloads. Special visibility and flat checks, splash damage, repeating magazines, and table-specific reactions need native or GM adjudication. Verify cover and line of effect in Foundry. Circe consumes a reaction only when the GM confirms the actual trigger. Native sheet rolls made outside the panel do not automatically spend actions or update MAP. The panel does not automate tactical NPC decisions.
 
 [Foundry combat controls](https://foundryvtt.com/article/combat/) · [Foundry token movement hooks](https://foundryvtt.com/api/v14/functions/hookEvents.preMoveToken.html) · [Paizo's PF2e rules errata](https://paizo.com/pathfinder/faq)
+
+## Test NPC tactical turns
+
+Use a disposable Foundry 14 PF2e encounter on a square grid measured in feet. Set each side's native PF2e alliance and give the foes known, visible tokens. Enable the Circe action journal. Select an NPC in **Circe Combat Actions** and pick its **NPC tactical profile**. Keep the PC selected from its native turn controls.
+
+1. Choose **Confirm** under **NPC automation mode**. Check the proposed range or movement distance. Verify the NPC only acts when you click **Approve NPC action**. Pause while an approval is pending, spend the turn manually if desired, then resume and check that Circe recalculates.
+2. Place an enemy melee NPC outside reach with a clear approach. Choose **Automatic**. Check that the NPC moves within its land Speed, reevaluates from the new position, and spends only its remaining actions. Check that it hands control back when initiative reaches the PC. An owned, hidden or unenrolled NPC remains under the GM's control.
+3. For an NPC crossbow, equip the physical weapon, give it bolts, and use PF2e's native NPC attack generation to link the Strike to the weapon. Check that the NPC reloads, fires, and spends ammunition. Unlinked statblock attacks use the native PF2e profile. The GM should mark the NPC as manual if its ammo needs separate tracking.
+4. Try Instinctive, Trained, Hunter, Cautious and Bold. Give a Cautious NPC low HP and a retreat route. Give a ranged NPC an adjacent enemy and space to Step away. Add difficult terrain, an occupied square, or a wall and check that the NPC respects them. Check for a reaction prompt when a planned activity could trigger an opposing Reactive Strike.
+5. On a PC's turn, restart Foundry and reopen the same scene. Confirm that enrollment, mode, action counts, and ammunition are preserved, and that the PC is still in control. A saved but unresolved action pauses automation for GM review. If every living combatant is automated, Circe pauses before the tracker wraps to another round.
+
+Circe uses the native tracker, prepared Strikes, terrain costs, and the same action journal as manual combat. Its tactical profiles weigh things like intelligence, health, nearby allies, and visible conditions. Enemy HP and hidden combatants do not inform tactical preferences. The GM handles general reactions, out-of-sight pursuit, and unusual movement or weapon mechanics. Spellcasting, advanced morale, and full enemy ability automation are beyond this checkpoint.
+
+
+### Extended native verification
+
+Foundry 14.371 with PF2e 8.7.2 ran eight disposable encounters through 28 rounds. Across 42 automated NPC turns and 64 confirmed NPC Strikes, the NPCs spent within their budgets and struck eligible opponents. All 28 hand-offs left the PC’s position, action budget, and turn untouched until the GM used native controls.
+
+In the same four-round squad scenario, the crossbow NPC increased from four to six shots while eliminating its unnecessary approach and retreat. It held a good firing position, reloaded between shots, and left melee to the other NPCs. A wall prevented a shot when the target was fully blocked. The crossbow resumed fire when the target came into view, and in a separate layout the NPC Stepped through a clear corner to create distance before shooting.
+
+Both wounded cautious NPCs moved farther from the danger and ended their turns when they ran out of actions or useful paths. The similarly wounded Bold NPC kept fighting. Slowed 2 left one usable action per turn, and Stunned 1 removed one action on the first turn before the next turn restored the full budget. The baseline duel ended in defeat. The other scenarios used preset round limits to compare behavior under the same conditions.

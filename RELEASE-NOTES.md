@@ -1,11 +1,11 @@
-# Circe GM v10.1.0-dev.12
+# Circe GM v10.1.0-dev.13
 
-Circe can finally roll a Strike in combat. Pick a token, choose a melee weapon, ranged weapon, or unarmed attack in the combat panel, and Foundry rolls against that target’s AC. The panel tracks your actions and multiple attack penalty, handles ammunition and standard reloads, and applies basic damage through PF2e.
+I can hand enemy turns over to Circe now. In Foundry’s combat panel, pick which NPCs she can run. Choose **Confirm** to approve each action or **Automatic** to let them move, Strike, reload, and retreat on their own. **Manual** is still the default, and Circe hands the turn back when it reaches the player.
 
-I tried this with several actors and weapons, including an off-turn Reactive Strike and a crossbow right at its maximum range. I also restarted Foundry and checked that actions, MAP, HP, and ammunition were still where I’d left them.
+I tested eight disposable fights across 28 rounds. Crossbow users now hold a clear firing position and use spare actions to reload. Consecutive diagonal moves use Foundry’s recorded movement history, so a wounded NPC can keep retreating without getting stuck halfway through its turn.
 
-I’m still running the enemies myself. The GM confirms reaction triggers and handles things like cover, visibility, and splash. Tactical NPC combat AI is next.
+I still handle tricky reactions, pursuit behind walls, and unusual abilities at the table. Phase 4C.5 is next.
 
-Grab the Windows ZIP to try it. The standalone Control Panel is unsigned, and there’s a full-size roadmap PNG among the downloads.
+Grab the Windows ZIP to try it. The standalone Control Panel is unsigned, and the full-size roadmap PNG is in the downloads.
 
 [Windows setup](INSTALL.txt) · [Combat walkthrough](docs/COMBAT-SMOKE-TEST.md) · [Changelog](CHANGELOG.md)

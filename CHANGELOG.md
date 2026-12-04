@@ -2,6 +2,17 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.13
+
+- Bridge `10.1.0-dev.13`, Foundry module `9.10.0`.
+- Enroll specific NPCs in Automatic or Confirm combat mode from the combat panel. Manual stays the default.
+- NPCs reassess movement, Strikes and reloads using Foundry's live state and the existing action budget. Configure individual behaviour and inspect tactical decisions in the panel. The GM can pause and take over at any time.
+- Pause for GM approval before an automated action that could trigger an opposing Reactive Strike.
+- Verified native melee and crossbow turns, pause and approval controls, player hand-off, terrain, cautious retreat, ranged Step, and full restart recovery across two disposable encounters.
+- Ranged NPCs hold a clear firing position and use spare actions to reload instead of closing into melee and stepping back again.
+- Tactical path previews use Foundry’s movement history so consecutive diagonal moves carry the right cost.
+- Extended native verification covered eight disposable encounters and 28 rounds, with no automated player turns or friendly-target Strikes.
+
 ## v10.1.0-dev.12
 
 - Bridge `10.1.0-dev.12`, Foundry module `9.9.0`.
