@@ -1,9 +1,11 @@
-# Circe GM v10.1.0-dev.9
+# Circe GM v10.1.0-dev.10
 
-I added a little Windows app so I don’t have to mess around with command prompts every time I want to play. It starts the bridge, checks what’s running, and keeps test games separate from regular ones.
+Combat has a starting point now. I can set up an encounter from tokens already on the map, then use Foundry’s usual tracker for initiative and turns. I checked Perception and Stealth initiative, both player and GM turn controls, and restarting mid-fight.
 
-Foundry also has a shop window now. You can browse stock, buy and sell, and see the prices before you trade. Stick with the shop window for now. Buying and selling through chat is still experimental.
+I also fixed the Smoke-test updater after it skipped a file the bridge needed to start. The ZIP and Control Panel now use the same file list. The panel tries a startup with disposable data and puts the previous code back if that check fails.
 
-Grab the Windows ZIP if you’re setting up Circe for the first time. The standalone Control Panel EXE is unsigned. I’ve also put the roadmap up as a separate download. Combat is next.
+This is the foundation for combat. Attacks, reactions and action costs are still ahead. Suggestions from narration need GM approval, and the token tool is there when Circe is unsure who should be in the fight.
 
-[Windows setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
+Grab the Windows ZIP to try it. The standalone Control Panel EXE is unsigned, and the roadmap is available separately.
+
+[Windows setup](INSTALL.txt) · [Combat smoke test](docs/COMBAT-SMOKE-TEST.md) · [Changelog](CHANGELOG.md)

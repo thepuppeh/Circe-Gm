@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+from queue import Empty, Queue
 import shutil
 import socket
 import sqlite3
@@ -33,6 +34,7 @@ if ROOT is not None:
     sys.path.insert(0,str(ROOT / "Python"))
 from memory_backup import copy_database
 from ai_models import OllamaModels
+from update_manifest import code_filename, declared_files, runtime_path, validate_runtime
 
 EMBEDDING_MODELS = OllamaModels(open_url=LOCAL_HTTP.open)
 
@@ -240,7 +242,7 @@ class BridgeProcess:
     def running(self):
         return self.process is not None and self.process.poll() is None
 
-    def start(self, profiles, name):
+    def start(self, profiles, name, *, probe=False):
         with self._lock:
             if self.running():
                 raise ValueError("The managed bridge is already running.")
@@ -270,7 +272,12 @@ class BridgeProcess:
                    "CIRCE_REQUEST_TRACE_FILE":str(paths["campaign"]/"diagnostics"/"requests.jsonl")}
             if model := profiles[name].get("embedding_model","").strip():
                 env["CIRCE_EMBED_MODEL"] = "" if model == EMBEDDING_DISABLED else model
-            ensure_idle()
+            env.pop("CIRCE_UPDATE_STARTUP",None)
+            if probe:
+                env["CIRCE_UPDATE_STARTUP"] = "1"
+                env.pop("PYTHONPATH",None)
+            else:
+                ensure_idle()
             entry = [str(script)] if compatible else [str(RESOURCES/"panel_bridge_host.py"),str(script)]
             self.emit("info",f"Starting {name} using {paths['interpreter']} in {paths['bridge']}.")
             if not compatible:
@@ -356,43 +363,22 @@ def update_targets(profiles, source=ROOT):
     return {"bridge":paths["bridge"],"foundry":paths["foundry"]}
 
 
-def code_filename(role, name):
-    allowed = {"bridge":{".py"},"foundry":{".mjs",".css",".hbs"}}
-    fixed = {"bridge":{"Start-Circe.bat","settlement_examples.json"},"foundry":{"module.json"}}
-    path = Path(name)
-    return (role in allowed and path.name == name and not any(char in name for char in "/\\:")
-            and (path.suffix in allowed[role] or name in fixed[role]))
-
-
-def source_files(source):
-    groups = {"bridge":source/"Python","foundry":source/"Foundry"/"circe-pf2e-gm"}
-    for role,root in groups.items():
-        for path in sorted(root.iterdir()):
-            if path.is_file() and code_filename(role,path.name):
-                if path.resolve().parent != root.resolve():
-                    raise ValueError(f"Source file escapes its code folder: {path.name}")
-                yield role,path
-
-
-def install_backup(profiles, storage, *, source=ROOT):
-    targets = update_targets(profiles,source)
-    folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("smoke-%Y%m%d-%H%M-"),dir=storage))
+def install_backup(targets, campaign, storage, files):
+    folder = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("smoke-%Y%m%d-%H%M-"),dir=storage)).resolve()
     manifest = {"targets":{key:str(value) for key,value in targets.items()},"files":[]}
-    for role,path in source_files(source):
-        target = targets[role] / path.name
-        if target.resolve().parent != targets[role]:
-            raise ValueError(f"Destination file escapes its code folder: {target.name}")
+    for file in files:
+        target = runtime_path(targets[file.role],file.name)
         old = target.read_bytes() if target.exists() else None
         checksum = sha256(old).hexdigest() if old is not None else None
         if old is not None:
-            saved = folder / role / path.name
-            saved.parent.mkdir(exist_ok=True)
+            saved = folder / file.role / file.name
+            saved.parent.mkdir(parents=True,exist_ok=True)
             saved.write_bytes(old)
             if sha256(saved.read_bytes()).hexdigest() != checksum:
-                raise OSError(f"Could not verify backup of {path.name}")
-        manifest["files"].append({"role":role,"name":path.name,"sha256":checksum})
+                raise OSError(f"Could not verify backup of {file.name}")
+        manifest["files"].append({"role":file.role,"name":file.name,"sha256":checksum})
     (folder/"manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
-    database = paths_for(profiles,"Smoke-test")["campaign"]/"circe-campaign.sqlite3"
+    database = campaign/"circe-campaign.sqlite3"
     if database.is_file():
         copy_database(database,folder/"campaign.sqlite3")
     return folder
@@ -401,6 +387,7 @@ def install_backup(profiles, storage, *, source=ROOT):
 def restore_installation(profiles, folder, *, source=ROOT):
     ensure_idle()
     targets = update_targets(profiles,source)
+    folder = folder.resolve()
     manifest = json.loads((folder/"manifest.json").read_text(encoding="utf-8"))
     if manifest["targets"] != {key:str(value) for key,value in targets.items()}:
         raise ValueError("This backup belongs to a different Smoke-test installation.")
@@ -409,10 +396,9 @@ def restore_installation(profiles, folder, *, source=ROOT):
         role,name,expected = entry["role"],entry["name"],entry["sha256"]
         if not code_filename(role,name):
             raise ValueError("The backup contains a path outside the allowed code files.")
-        target = targets[role]/name
-        if target.resolve().parent != targets[role]:
-            raise ValueError("The restore target has moved outside Smoke-test.")
-        content = None if expected is None else (folder/role/name).read_bytes()
+        target = runtime_path(targets[role],name)
+        saved = runtime_path(folder,f"{role}/{name}")
+        content = None if expected is None else saved.read_bytes()
         if content is not None and sha256(content).hexdigest() != expected:
             raise ValueError(f"The backup of {name} failed verification.")
         previous.append((target,content))
@@ -420,28 +406,81 @@ def restore_installation(profiles, folder, *, source=ROOT):
         if content is None:
             target.unlink(missing_ok=True)
         elif not target.exists() or target.read_bytes() != content:
+            target.parent.mkdir(parents=True,exist_ok=True)
             atomic_write(target,content)
+
+
+def verify_update_startup(profile, files, targets, version, *, timeout=35):
+    """Boot the verified installed bytes in a clean, disposable profile."""
+    with tempfile.TemporaryDirectory(prefix="circe-update-probe-") as directory:
+        root = Path(directory).resolve()
+        paths = {key: root/folder for key,folder in (("bridge","Python"), ("foundry","circe-pf2e-gm"),
+                 ("campaign","Campaign"), ("pdf","PDFs"), ("vault","Vault"))}
+        for path in (*paths.values(), paths["vault"]/"Player", paths["vault"]/"GM"):
+            path.mkdir(parents=True,exist_ok=True)
+        for file in files:
+            source = runtime_path(targets[file.role],file.name)
+            copied = paths[file.role] / file.name
+            copied.parent.mkdir(parents=True,exist_ok=True)
+            copied.write_bytes(source.read_bytes())
+        profiles = {"Smoke-test": {**profile, **{key:str(value) for key,value in paths.items()}, "isolated":str(root)},
+                    "Live": {}}
+        events = Queue()
+        bridge = BridgeProcess(lambda event, detail: events.put((event, detail)))
+        try:
+            bridge.start(profiles,"Smoke-test",probe=True)
+            port = None
+            logs = []
+            deadline = monotonic() + timeout
+            while monotonic() < deadline:
+                try:
+                    event, detail = events.get(timeout=min(0.25, max(0,deadline-monotonic())))
+                except Empty:
+                    if not bridge.running():
+                        break
+                else:
+                    if event == "log":
+                        if match := re.fullmatch(r"CIRCE_UPDATE_HEALTH_PORT ([1-9]\d{0,4})",detail):
+                            port = int(match[1])
+                        logs = [*logs[-12:],detail]
+                if port and 0 < port <= 65535 and bridge.running():
+                    try:
+                        health = json_service(f"http://127.0.0.1:{port}/health")
+                    except (OSError,ValueError):
+                        continue
+                    if not isinstance(health,dict) or health.get("pid") != bridge.process.pid:
+                        continue
+                    if health.get("status") != "online" or health.get("version") != version:
+                        raise OSError(f"Startup probe expected bridge {version}. The process reported {health.get('version')!r}.")
+                    return
+            reason = "\n".join(logs)
+            raise OSError(f"Bridge {version} failed startup verification.\n{reason}".rstrip())
+        finally:
+            if bridge.running():
+                try:
+                    bridge.stop()
+                    bridge.process.wait(timeout=10)
+                except (OSError,subprocess.TimeoutExpired):
+                    bridge.process.kill()
+                    bridge.process.wait(timeout=5)
 
 
 def update_installation(profiles, storage, *, source=ROOT):
     ensure_idle()
     targets = update_targets(profiles,source)
-    backup = install_backup(profiles,storage,source=source)
+    files = declared_files(source)
+    version = validate_runtime(files)
+    paths = paths_for(profiles,"Smoke-test")
+    backup = install_backup(targets,paths["campaign"],storage,files)
     try:
-        for role,path in source_files(source):
-            content = path.read_bytes()
-            if path.suffix == ".py":
-                compile(content,str(path),"exec")
-            elif path.suffix == ".json":
-                config = json.loads(content)
-                if path.name == "module.json" and config.get("id") != "circe-pf2e-gm":
-                    raise ValueError("The Foundry module manifest has an unexpected id.")
-        for role,path in source_files(source):
-            content = path.read_bytes()
-            target = targets[role]/path.name
-            atomic_write(target,content)
-            if sha256(target.read_bytes()).digest() != sha256(content).digest():
-                raise OSError(f"Could not verify the installed {path.name}")
+        for file in files:
+            target = runtime_path(targets[file.role],file.name)
+            if not target.is_file() or target.read_bytes() != file.content:
+                target.parent.mkdir(parents=True,exist_ok=True)
+                atomic_write(target,file.content)
+            if target.read_bytes() != file.content:
+                raise OSError(f"Could not verify the installed {file.name}.")
+        verify_update_startup(profiles["Smoke-test"],files,targets,version)
     except Exception as error:
         try:
             restore_installation(profiles,backup,source=source)

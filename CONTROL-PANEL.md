@@ -26,11 +26,15 @@ For development, **Start-Circe-Control-Panel.bat** opens the same interface from
 
 ## Backups and updates
 
-- **Update Test Installation** verifies the configured Smoke-test paths, backs up the replaced code and an existing campaign database, validates source files, and checks copied files. Close the isolated Foundry world and stop the bridge first. A failed copy triggers rollback and reports the backup location.
-- For a standalone executable kept outside a Circe source checkout, use **Backups & updates → Choose update source** and select the checkout containing the `Python` and `Foundry` directories. The build in the checkout’s `dist` folder finds that checkout automatically. Updating the test installation requires a checkout. Restoring a code backup works with the executable alone.
+- **Update Test Installation** verifies the configured Smoke-test paths, validates the runtime manifest, backs up code and the existing campaign database, and checks the installed files. It then boots those files with disposable data and verifies the bridge version and process ID. A failed copy or startup restores the previous code. Close the isolated Foundry world and stop the bridge first. The console reports the backup location and the startup error if verification fails.
+- For a standalone executable kept outside a Circe source checkout, use **Backups & updates → Choose update source** and select the checkout containing the `Python` and `Foundry` directories. The build in the checkout’s `dist` folder finds that checkout automatically. Use a current checkout or an extracted update ZIP that contains `circe-update.json`. Restoring a code backup works with the executable alone.
 - **Restore Smoke-test code backup** accepts a backup for the same installation. Settings, vault files, campaign data, and existing Foundry world data are outside the code restore.
 - **Back up campaign** creates and verifies a standalone SQLite snapshot. **Recover campaign to a new file** verifies the snapshot and refuses to overwrite an existing database or sidecar. Follow the offline recovery procedure before switching an installation to the recovered database.
 - Code updates apply only to Smoke-test. Command-line startup remains available through the existing bridge launcher. [Installation and recovery guide](INSTALL.txt)
+
+## Build a Smoke-test update ZIP
+
+Run `python ControlPanel/build_smoke_update.py path/to/smoke-update.zip` from the source checkout. Add new runtime files to `circe-update.json` when you add a dependency. The packager and updater use that same manifest, including Python data files, Foundry scripts, styles, translations, and assets. The ZIP includes checksums for its runtime files. Campaign databases, installed rules PDFs, and local configuration stay with the installation.
 
 ## Build a Windows release
 

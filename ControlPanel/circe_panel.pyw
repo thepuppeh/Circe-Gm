@@ -541,14 +541,15 @@ class Panel:
             messagebox.showerror("Update Smoke-test","Choose a Circe source checkout before updating.")
             return
         if not self.save() or not messagebox.askyesno("Update Smoke-test",
-                "Close the isolated Foundry world. Back up the installed code and update Smoke-test?"):
+                "Close the isolated Foundry world. Back up Smoke-test, install the update and verify bridge startup?"):
             return
         profiles = self.profiles
         source = self.checkout
         def update():
             folder = self.storage/"backups"
             folder.mkdir(parents=True,exist_ok=True)
-            return f"Smoke-test updated. Verified code backup: {update_installation(profiles,folder,source=source)}"
+            self.emit("info","Validating the Smoke-test update. The panel will test startup with disposable data.")
+            return f"Smoke-test updated and startup verified. Code backup: {update_installation(profiles,folder,source=source)}"
         self.execute(update)
 
     def restore(self):

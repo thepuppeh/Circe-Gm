@@ -3,9 +3,10 @@ import {executeInventory, inventoryReceipt, inventorySnapshot, parseInventoryCom
 import {formatCurrency, merchandisePrice} from "./currency.mjs";
 import {merchantWindowClass} from "./merchant-window.mjs";
 import {eligibleMerchandise} from "./merchant-stock.mjs";
+import {encounterCandidates, encounterSnapshot, observeEncounter, prepareEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.6.0";
+const MODULE_VERSION = "9.7.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -65,6 +66,10 @@ Hooks.once("init", () => {
     game.settings.register(MODULE_ID, "narrationReview", {
         name:"Review narration for continuity", hint:"Check grounded narration for continuity conflicts before posting.",
         scope:"world", config:true, type:Boolean, default:false,
+    });
+    game.settings.register(MODULE_ID,"combatSuggestions",{
+        name:"Suggest encounters from narration", scope:"world", config:true, type:Boolean, default:true,
+        hint:"Offer the active GM an encounter when Circe identifies a clash with known NPCs on this scene. The GM confirms, and Foundry handles initiative.",
     });
     game.settings.register(MODULE_ID, "rollHandling", {
         name: "Roll Handling", scope: "world", config: true, type: String, default: "confirm",
@@ -893,6 +898,7 @@ async function runInventoryCommand(url, campaign, actor, command, traceParent) {
 async function applyInventoryCommand(url, campaign, actor, command, traceParent) {
     if (game.user.id !== game.users.activeGM?.id || !actor.isOwner) throw new Error("The active GM must confirm inventory changes.");
     const {kind, fields} = command;
+    const combatBefore = combatView(actor);
     const journal = actor.getFlag(MODULE_ID, "inventoryJournal") ?? {};
     if (kind === "receipt" || kind === "inventory-resolve") {
         const id = fields[0];
@@ -915,6 +921,9 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent)
         combat.combatants.some(combatant => combatant.actor?.id === actor.id))) {
         return say("Activate the item from the PF2e sheet in combat to handle the action cost.", actor);
     }
+    if (combatBefore.state === "active" && combatBefore.participating) {
+        return say("Use the native PF2e sheet for inventory changes during the encounter.", actor);
+    }
     const interrupted = Object.keys(journal).find(id => ["pending", "review"].includes(journal[id].state));
     if (interrupted) throw new Error(`Reconcile Foundry inventory first, then use (inventory-resolve ${interrupted}).`);
     const plan = planInventory(actor, command, game.actors.contents);
@@ -930,6 +939,7 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent)
     if (!await foundry.applications.api.DialogV2.confirm({window:{title:"Confirm PF2e inventory action"},
         content:`<p>${escapeChat(details)}</p>`, rejectClose:false})) return say("The inventory action was declined.", actor);
     if (command.authorize) await command.authorize();
+    if (encounterChanged(combatBefore, actor)) throw new Error("The Foundry encounter changed. Review the action again.");
     const refreshed = planInventory(actor, command, game.actors.contents);
     if (JSON.stringify(inventoryReceipt(refreshed)) !== JSON.stringify(receipt) || refreshed.item.id !== plan.item.id
         || refreshed.source.uuid !== plan.source.uuid || refreshed.target?.uuid !== plan.target?.uuid) {
@@ -940,6 +950,10 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent)
     try {
         const claim = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-begin",undefined,traceParent);
         if (!claim.claimed) return say(formatChat(claim.error ?? claim.text ?? "Inventory ledger is busy."),actor);
+        if (encounterChanged(combatBefore, actor)) {
+            await inventoryBridgeRequest(url,campaign,actor,id,"inventory-close",undefined,traceParent);
+            return say("The Foundry encounter changed before the inventory action.", actor);
+        }
         entry = await executeInventory(actor,id,refreshed,before,MODULE_ID);
         if (entry.state === "failed") {
             const result = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-close",undefined,traceParent);
@@ -1260,11 +1274,85 @@ async function reopenShop() {
     await openShop(actor,campaign,await requestShop(actor,campaign));
 }
 
+function encounterScene() {
+    return game.scenes?.viewed ?? globalThis.canvas?.scene;
+}
+
+let encounterRevision = 0;
+for (const event of ["createCombat", "updateCombat", "deleteCombat", "createCombatant", "updateCombatant", "deleteCombatant"]) {
+    Hooks.on(event, document => {
+        const encounter = document.parent ?? document;
+        const sceneId = encounter.scene?.id ?? encounter.scene;
+        if (!sceneId || sceneId === encounterScene()?.id) encounterRevision += 1;
+    });
+}
+
+function combatView(actor) {
+    return {...observeEncounter(game.combat, encounterScene()?.id, actor, game.world?.id), revision:encounterRevision};
+}
+
+function encounterChanged(previous, actor) {
+    const current = combatView(actor);
+    return previous.scene !== current.scene || previous.state !== current.state ||
+        previous.key !== current.key || previous.revision !== current.revision;
+}
+
+async function prepareSelectedEncounter() {
+    const tokenIds = (globalThis.canvas?.tokens?.controlled ?? []).map(token => token.document.id);
+    await prepareEncounter({game, scene:encounterScene(), tokenIds,
+        CombatDocument:CONFIG.Combat.documentClass});
+    ui.notifications.info("Combatants are ready in Foundry’s combat tracker.");
+}
+
+async function confirmEncounter(proposal, actor, requestScene) {
+    const scene = encounterScene();
+    if (!scene || proposal?.scene !== scene.id || requestScene !== scene.id || combatView(actor).state !== "none" ||
+        typeof proposal.evidence !== "string" || !Number.isSafeInteger(proposal.turn) || proposal.turn < 1 ||
+        !Array.isArray(proposal.opponents) || proposal.opponents.length < 1 || proposal.opponents.length > 6 ||
+        !game.user.isGM || game.users.activeGM?.id !== game.user.id) return;
+    const ids = [proposal.player, ...proposal.opponents.map(entry => entry?.token)];
+    function validTokens() {
+        const candidates = new Map(encounterCandidates(scene.tokens.contents, actor).map(entry => [entry.token, entry]));
+        const verified = entry => {
+            const candidate = candidates.get(entry?.token);
+            return Number.isSafeInteger(entry?.npc) && entry.npc > 0 && candidate?.actor === entry.actor &&
+                candidate.kind === "npc" && (!candidate.canonical || candidate.canonical === `${game.world.id}:${entry.npc}`);
+        };
+        return new Set(ids).size === ids.length && candidates.get(proposal.player)?.bound &&
+            proposal.opponents.every(verified);
+    }
+    if (!validTokens()) {
+        ui.notifications.warn("The suggested combatants changed. Select their tokens in Foundry.");
+        return;
+    }
+    const names = ids.map(id => scene.tokens.get(id).name).map(escapeChat).join(", ");
+    const accepted = await foundry.applications.api.DialogV2.confirm({
+        window:{title:"Prepare a Foundry encounter"},
+        content:`<p>${escapeChat(proposal.evidence)}</p><p>Prepare combat for ${names}?</p>`,
+        rejectClose:false,
+    });
+    if (!accepted) return;
+    try {
+        if (!validTokens() || getActiveActor().uuid !== actor.uuid) throw new Error("The suggested combatants changed.");
+        await prepareEncounter({game, scene:encounterScene(), tokenIds:ids,
+            expected:{scene:scene.id,combat:null}, CombatDocument:CONFIG.Combat.documentClass,
+            origin:{campaign:game.world.id,turn:proposal.turn,opponents:proposal.opponents}});
+        ui.notifications.info("Roll initiative in Foundry’s combat tracker.");
+    } catch (error) {
+        ui.notifications.warn(error.message);
+    }
+}
+
 Hooks.on("getSceneControlButtons",controls => {
     const tools = controls.tokens?.tools;
     if (!tools || game.user.id !== game.users.activeGM?.id) return;
     tools.circeShop = {name:"circeShop",title:"Open the current Circe shop",icon:"fa-solid fa-store",
         order:Object.keys(tools).length,button:true,onChange:()=>void runCommand(reopenShop)};
+    if (game.system?.id === "pf2e") {
+        tools.circeEncounter = {name:"circeEncounter",title:"Prepare or join encounter with selected tokens",
+            icon:"fa-solid fa-swords",order:Object.keys(tools).length,button:true,
+            onChange:()=>void runCommand(prepareSelectedEncounter)};
+    }
 });
 
 async function sendToPython(action, text, continuation=null, nativeRP=false) {
@@ -1281,6 +1369,13 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
     const models = modelSettings();
     const displayed = displayedMerchandise.get(actor?.uuid) ?? actor?.getFlag(MODULE_ID,"displayedMerchandise");
     const actionActors = snapshotActionActors(actor,displayed?.merchant);
+    const scene = encounterScene();
+    const combatBefore = combatView(actor);
+    const combatSuggestions = game.user.isGM === true && game.users.activeGM?.id === game.user.id &&
+        game.settings.get(MODULE_ID,"combatSuggestions") === true;
+    const combatState = encounterSnapshot(game.combat, scene?.id, actor, campaign);
+    const combatCandidates = combatSuggestions && combatState.state === "none" ?
+        encounterCandidates(scene?.tokens?.contents ?? [], actor) : undefined;
     let response, request, indicator;
     const progress = action === "gm" && typeof ui.notifications?.info === "function" ?
         setTimeout(() => { indicator = ui.notifications.info(continuation ?
@@ -1291,7 +1386,7 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ...snapshot, campaign, actor_uuid:actor?.uuid, skillChecks:actor?.type === "character",
-                inCombat: game.combat?.started === true,
+                inCombat: combatState.state === "active", combatState, combatCandidates, combatSuggestions,
                 gmControl:game.user.isGM === true && game.users.activeGM?.id === game.user.id,
                 chatInterpretation:game.settings.get(MODULE_ID,"chatInterpretation"), nativeRP,
                 merchandise:displayed,
@@ -1337,11 +1432,19 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
             if (reply.merchandise && actor) displayedMerchandise.set(actor.uuid,reply.merchandise);
             await say(formatChat(reply.text) + artHTML(reply.image), actor, reply.exchange);
             if (reply.shop_window && actor) await openShop(actor,campaign,reply.shop_window);
+            if (reply.encounter_proposal && combatSuggestions && !encounterChanged(combatBefore, actor)) {
+                await confirmEncounter(reply.encounter_proposal, actor, scene?.id);
+            }
             if ((autoArtwork || reply.manual_art === true) && typeof reply.art_job === "string" && /^[a-f0-9]{32}$/.test(reply.art_job)) {
                 void watchPortrait(url, campaign, snapshot, reply.art_job, actor, reply.manual_art === true);
             }
         };
         for (const prior of request.prior_replies ?? []) await display(prior);
+        if (["provision-merchant","inventory-command","drink"].includes(request.action) &&
+            encounterChanged(combatBefore, actor)) {
+            ui.notifications.warn("The Foundry encounter changed. Review the action again.");
+            return;
+        }
         if (request.action === "provision-merchant") {
             try {
                 const merchant = await provisionMerchant(request.merchant, campaign);
@@ -1427,14 +1530,16 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
             const started = Date.now();
             let result;
             try {
+                if (encounterChanged(combatBefore, actor)) throw new Error("The Foundry encounter changed.");
                 const mode = game.settings.get(MODULE_ID, "rollHandling");
                 if (mode === "manual") result = await waitForManualCheck(actor, offered.check);
                 else if (mode === "automatic" || await confirmSkillCheck(actor, offered.check)) {
-                    if (Date.now() - started > 175000 || getActiveActor().uuid !== actor.uuid) {
+                    if (Date.now() - started > 175000 || getActiveActor().uuid !== actor.uuid || encounterChanged(combatBefore, actor)) {
                         throw new Error("The check expired or the active character changed. Repeat your action.");
                     }
                     result = await nativeSkillCheck(actor, offered.check);
                 }
+                if (encounterChanged(combatBefore, actor)) result = null;
             } catch (error) {
                 ui.notifications.warn(error.message);
             }

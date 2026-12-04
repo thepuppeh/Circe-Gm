@@ -20,6 +20,7 @@ from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
 from memory_evidence import decode_extraction
 from scene_protocol import SCENE_INSTRUCTIONS, SCENE_SCHEMA, SPEECH, checked_quote
+from encounter import ASSESSMENT, available_opponents, encounter_proposal, encounter_state, narrative_context
 from memory_retrieval import budget, fit, setting_int, size
 from inventory_history import claims_unverified_transaction
 from merchant_profiles import (BUSINESSES, SPECIALIZATIONS, discover_merchant, establishment_at, opening_profile, price_percent,
@@ -43,7 +44,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.9"
+BRIDGE_VERSION = "10.1.0-dev.10"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -241,7 +242,7 @@ def chat(model, system, player, history=None, timeout=90, diagnostics=False, req
     return content
 
 
-def assess_saved_scene(_player, gm, previous_location):
+def assess_saved_scene(_player, gm, previous_location, opponents=None):
     """Classify completed narration and resolve evidence IDs to literal excerpts."""
     from campaign_scene import sentences
     prose = SPEECH.sub(lambda quote: "\n" * len(quote[0]), gm)
@@ -261,8 +262,19 @@ def assess_saved_scene(_player, gm, previous_location):
           "Movement by other people or an account of activity elsewhere proves nothing about the party. "
           "If no excerpt proves a change, use none for movement or keep for conversation."
     )
-    saved = json.dumps({"narration": gm, "evidence_by_id": dict(enumerate(excerpts)),
-                        "previous_location": previous_location}, ensure_ascii=False)
+    context = {"narration": gm, "evidence_by_id": dict(enumerate(excerpts)), "previous_location": previous_location}
+    evidence_fields = ["movement_evidence", "conversation_evidence"]
+    if opponents:
+        schema["properties"].update(
+            hostility={"enum": ["none", "threat", "engaged"]},
+            combat_evidence=choices,
+            combat_npcs={"type": "array", "maxItems": 6, "items": {"enum": list(opponents)}},
+        )
+        schema["required"] = list(schema["properties"])
+        evidence_fields.append("combat_evidence")
+        prompt += "\n" + ASSESSMENT
+        context["candidate_opponents"] = {key: row["aliases"] for key, row in opponents.items()}
+    saved = json.dumps(context, ensure_ascii=False)
     raw = chat("qwen3:8b", prompt, saved, timeout=30, think=False, format=schema,
                options={"num_predict": 200, "temperature": 0})
     if os.environ.get("CIRCE_SCENE_TRACE") == "1":
@@ -270,7 +282,7 @@ def assess_saved_scene(_player, gm, previous_location):
     proposal = decode_extraction(raw)
     if not isinstance(proposal, dict):
         raise ValueError("Scene assessment did not return an object")
-    for field in ("movement_evidence", "conversation_evidence"):
+    for field in evidence_fields:
         index = proposal.get(field)
         proposal[field] = excerpts[index] if type(index) is int and 0 <= index < len(excerpts) else ""
     return proposal
@@ -852,6 +864,7 @@ def action_context(data, campaign, scene):
     return {"campaign":campaign, "scene":scene, "npcs":npcs, "actors":actors, "inventory":character.get("inventory", []),
             "currency":character.get("currency"), "statistics":check_statistics(data),
             "pending":dict(pending) if pending else None,
+            "combat":narrative_context(encounter_state(data), None, campaign),
             **({"establishment":shop,"shopkeeper":keeper} if keeper else {}),
             **({"displayed_item":item} if item else {})}
 
@@ -1210,6 +1223,8 @@ def independent_followups(steps):
 def planned_progress(data, steps, *, resume=False):
     campaign = str(data.get("campaign") or "default")[:120]
     replies = []
+    combat = encounter_state(data)
+    in_encounter = combat and combat["state"] == "active" and combat["participating"]
     for index, step in enumerate(steps):
         kind = step["kind"]
         scene = MEMORY.scenes.snapshot(campaign) if MEMORY else None
@@ -1236,7 +1251,10 @@ def planned_progress(data, steps, *, resume=False):
             segment.pop("_roll", None)
         if token:
             segment["_action_queue"] = token
-        if kind in NATIVE:
+        if in_encounter and kind in OPERATIONS:
+            result = action_error("Use the native PF2e sheet and combat tracker for actions during the encounter."
+                                  if combat["player_turn"] else "Wait for your character’s turn in the Foundry tracker.")
+        elif kind in NATIVE:
             result = planned_inventory(step, action_context(data, campaign, scene))
         elif kind == "shop":
             result = shop_reply(step, action_context(data, campaign, scene),
@@ -1282,6 +1300,8 @@ def planned_progress(data, steps, *, resume=False):
                     else result["expected_receipt"])
             ACTION_QUEUES[token] = queued
             result["continuation"] = token
+        if result.get("encounter_proposal"):
+            return {**result, "prior_replies": replies}
         stopped = bool(kind in OPERATIONS | {"blocked"} and result["action"] == "reply" and result.get("setting"))
         if kind == "move" and remaining and result["action"] == "reply" and not stopped:
             latest = MEMORY.scenes.snapshot(campaign) if MEMORY else None
@@ -1335,7 +1355,7 @@ def resume_action_plan(data):
         else:
             return action_error("Resolve the earlier action before continuing.")
     ACTION_QUEUES.pop(token, None)
-    fresh = {key:data[key] for key in ("character","actionActors","hp","maxHp","potions","inCombat") if key in data}
+    fresh = {key:data[key] for key in ("character","actionActors","hp","maxHp","potions","inCombat","combatState","combatCandidates") if key in data}
     steps = independent_followups(row["steps"]) if failed else row["steps"]
     if not steps:
         return action_error("The later attempts remain open.")
@@ -1488,6 +1508,18 @@ def gm_segment(data, *, is_ooc, verified=None):
     campaign = str(data.get("campaign") or "default")[:120]
     actor = data.get("actor_uuid")
     gameplay = MEMORY.gameplay if MEMORY is not None else None
+    combat = encounter_state(data)
+    in_encounter = combat and combat["state"] == "active" and combat["participating"]
+    if is_ooc and re.fullmatch(r"\(\s*combat\s+status\s*\)", text, re.I):
+        if not combat:
+            return action_error("No current Foundry tracker state was supplied.")
+        if combat["state"] == "none":
+            return action_error("No combat is active in this Foundry scene.")
+        if combat["state"] == "preparing":
+            return action_error("Foundry is preparing an encounter. Roll initiative in the tracker.")
+        current = f" {combat['current']} is up." if combat["current"] else ""
+        player = " It is your character’s turn." if combat["player_turn"] else ""
+        return action_error(f"Round {combat['round']}.{current}{player}")
     correction = re.fullmatch(r"\(\s*set settlement\s+([^()]{1,150}?)\s*\)",text,re.I) if is_ooc else None
     if correction:
         if data.get("gmControl") is not True:
@@ -1632,6 +1664,16 @@ def gm_segment(data, *, is_ooc, verified=None):
         system_prompt = OOC_PROMPT + "\n" + RULESET.rules_guidance
     else:
         system_prompt = GM_PROMPT + "\n\n" + tone_prompt(get_lewd())
+        combat_context = narrative_context(combat, MEMORY, campaign)
+        if combat_context:
+            system_prompt += (
+                "\nFOUNDRY ENCOUNTER (current read-only tracker data): "
+                + json.dumps(combat_context, ensure_ascii=False)
+                + "\nFoundry alone owns initiative, turns, movement, attacks, outcomes and HP. "
+                  "Keep narration to dialogue, atmosphere and already verified events. "
+                  "Do not move combatants, advance turns, resolve attacks or infer hidden combatants. "
+                  "When it is another combatant's turn, do not narrate your player's action as completed."
+            )
         if verified is None:
             preserve_pending = bool(planned and not data.get("_resume_planned"))
             pending = gameplay.pending(campaign, actor) if gameplay is not None and actor and not planned else None
@@ -1670,7 +1712,7 @@ def gm_segment(data, *, is_ooc, verified=None):
             traversal = climb_plan(text, scene) if planned and planned["kind"] == "move" else None
             if traversal and traversal["action"] != "reply":
                 return action_error("The route has an unresolved climbing obstacle. Say how you intend to cross it.")
-            should_plan = not conversation if not planned else planned["kind"] == "check"
+            should_plan = not in_encounter and (not conversation if not planned else planned["kind"] == "check")
             planned_check = ({key:planned[key] for key in ("statistic", "difficulty", "visibility", "target", "approach", "reason")
                               if key in planned} if planned and planned["kind"] == "check" else None)
             mechanical_reply = RULESET.mechanical_reply(
@@ -1970,11 +2012,18 @@ def gm_segment(data, *, is_ooc, verified=None):
         return {"action":"reply", "text":reply, "setting":True}
     turn_id = None
     scene_metadata = None
+    combat_candidates = {}
     if MEMORY is not None and not is_ooc:
         scene_metadata = {}
         previous = MEMORY.scenes.snapshot(campaign)
         try:
-            scene_metadata = assess_saved_scene(text, reply, previous["location"] if previous else "")
+            location = previous["location"] if previous else ""
+            if combat and combat["state"] == "none" and data.get("combatSuggestions") is True and previous:
+                entities = MEMORY.entities(campaign, previous["actor_ids"])
+                combat_candidates = available_opponents(data, combat, entities, campaign)
+            opponents = combat_candidates.get("opponents")
+            scene_metadata = (assess_saved_scene(text, reply, location, opponents) if opponents
+                              else assess_saved_scene(text, reply, location))
         except (OSError, ValueError, KeyError) as error:
             print(f"Scene assessment failed ({campaign}): {error}", flush=True)
         travel_checks = {"action:climb", "action:swim", "action:long-jump", "action:high-jump"}
@@ -1987,6 +2036,8 @@ def gm_segment(data, *, is_ooc, verified=None):
             if planned["kind"] == "move":
                 scene_metadata["_planned_destination"] = planned.get("target","")
                 scene_metadata["_player_actor"] = data.get("actor")
+        if in_encounter:
+            scene_metadata["_planned_movement"] = False
         print("Scene proposal:", json.dumps({"campaign": campaign, "scene": scene_metadata}), flush=True)
         request_trace.log("scene_proposal", value=scene_metadata)
     if MEMORY is not None and not is_ooc:
@@ -2012,6 +2063,11 @@ def gm_segment(data, *, is_ooc, verified=None):
         job_id = ARTWORK.submit(MEMORY, campaign, turn_id, text, reply, history, chat, artwork_defaults)
         if job_id:
             result["art_job"] = job_id
+    if turn_id and combat_candidates:
+        proposal = encounter_proposal(scene_metadata, reply, combat_candidates, combat, turn_id, data.get("actor"))
+        if proposal:
+            result["encounter_proposal"] = proposal
+        request_trace.log("encounter_proposal", accepted=bool(proposal), proposal=proposal)
     if turn_id and exchange is not None:
         result["exchange"] = exchange[0]
     return result
@@ -2291,10 +2347,13 @@ def export_paths():
 def main():
     global MEMORY, LORE
     player_vault, gm_vault = export_paths()
+    probe = os.environ.get("CIRCE_UPDATE_STARTUP") == "1"
     try:
-        server=BridgeServer(ADDRESS,TesterHandler)
+        server = BridgeServer((ADDRESS[0],0) if probe else ADDRESS,TesterHandler)
     except OSError as error:
-        raise OSError("Port 38765 is already in use or unavailable. Close the old Circe bridge (not Ollama or ComfyUI), then restart. "+str(error)) from error
+        if probe:
+            raise
+        raise OSError(f"Could not bind bridge port {ADDRESS[1]}. Close any old Circe bridge and retry. {error}") from error
     with server:
         MEMORY = CampaignMemory(base=os.environ.get("CIRCE_CAMPAIGN_DIR") or None,
                                 player_vault=player_vault, gm_vault=gm_vault)
@@ -2309,7 +2368,10 @@ def main():
         print(f"Player notes: {MEMORY.player}",flush=True)
         print(f"Private GM notes: {MEMORY.gm}",flush=True)
         print(f"Circe Pathfinder 2e GM Bridge | Lewd level: {get_lewd()}%",flush=True)
-        print("LISTENING at http://127.0.0.1:38765/health - READY. No Enter needed.",flush=True)
+        port = server.server_address[1]
+        print(f"LISTENING at http://127.0.0.1:{port}/health - READY. No Enter needed.",flush=True)
+        if probe:
+            print(f"CIRCE_UPDATE_HEALTH_PORT {port}",flush=True)
         if os.environ.get("CIRCE_PANEL_CONTROL") == "1":
             def wait_for_panel():
                 # EOF also means the supervising panel exited or crashed.

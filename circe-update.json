@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "files": {
+    "bridge": [
+      "Start-Circe.bat",
+      "action_interpretation.py",
+      "action_planning.py",
+      "ai_models.py",
+      "artwork_models.py",
+      "artwork_profiles.py",
+      "campaign_corrections.py",
+      "campaign_gameplay.py",
+      "campaign_memory.py",
+      "campaign_scene.py",
+      "circe_art.py",
+      "circe_bridge.py",
+      "conversation.py",
+      "encounter.py",
+      "inventory_history.py",
+      "lance_memory.py",
+      "location_hierarchy.py",
+      "location_labels.py",
+      "lore_library.py",
+      "memory_backup.py",
+      "memory_evidence.py",
+      "memory_retrieval.py",
+      "merchant_profiles.py",
+      "ooc_routing.py",
+      "pf2e_checks.py",
+      "pf2e_currency.py",
+      "pf2e_foundry.py",
+      "pf2e_retries.py",
+      "portrait_metadata.py",
+      "request_trace.py",
+      "scene_protocol.py",
+      "settlement_examples.json"
+    ],
+    "foundry": [
+      "circe-gm.mjs",
+      "combat.mjs",
+      "currency.mjs",
+      "inventory.mjs",
+      "merchant-stock.mjs",
+      "merchant-window.css",
+      "merchant-window.mjs",
+      "module.json"
+    ]
+  }
+}

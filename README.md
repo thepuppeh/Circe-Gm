@@ -6,7 +6,7 @@ Circe is a little project I’ve been working on to make a proper local AI gamem
 
 - Remember characters, conversations, and campaign events.
 - Look things up in your own rulebook PDFs.
-- Run Pathfinder 2e checks through Foundry and manage inventories, equipment, and merchants.
+- Run Pathfinder 2e checks, set up encounters in Foundry, and manage inventories, equipment, and merchants.
 - Generate character portraits and scenery with ComfyUI.
 - Export campaign notes to Obsidian.
 
@@ -14,9 +14,9 @@ There’s also a desktop control panel so you don’t have to mess around with c
 
 ## What’s next?
 
-Combat is next. Eventually I’d like to have a proper world simulation with independent NPCs, settlements, factions, economies, and all that fun stuff.
+Combat has a starting point now. Initiative and turns run through Foundry. There’s still a lot of combat to build before I get to a proper world simulation with independent NPCs, settlements, factions, economies, and all that fun stuff.
 
-![Circe GM roadmap for dev.9. Combat and initiative are next, with living-world simulation planned.](docs/roadmap.png)
+![Circe GM roadmap for dev.10. Encounter setup and initiative are verified. Combat actions and living-world simulation are planned.](docs/roadmap.png)
 
 ## Want to try it?
 

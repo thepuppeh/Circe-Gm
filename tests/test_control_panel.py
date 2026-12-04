@@ -13,9 +13,11 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ControlPanel"))
 import panel_backend as panel
+from update_manifest import create_archive, declared_files, validate_runtime
 
 
 loader = SourceFileLoader("panel_ui",str(panel.RESOURCES/"circe_panel.pyw"))
@@ -44,8 +46,14 @@ class ControlPanelTests(unittest.TestCase):
         self.source = self.root/"source"
         (self.source/"Python").mkdir(parents=True)
         (self.source/"Foundry"/"circe-pf2e-gm").mkdir(parents=True)
-        (self.source/"Python"/"circe_bridge.py").write_text("print('new')\n",encoding="utf-8")
+        (self.source/"Python"/"circe_bridge.py").write_text("BRIDGE_VERSION = 'new'\nprint('new')\n",encoding="utf-8")
         (self.source/"Foundry"/"circe-pf2e-gm"/"module.json").write_text('{"id":"circe-pf2e-gm"}',encoding="utf-8")
+        self.runtime_files = {"bridge":["circe_bridge.py"],"foundry":["module.json"]}
+        self.write_manifest()
+
+    def write_manifest(self):
+        (self.source/"circe-update.json").write_text(
+            json.dumps({"format":1,"files":self.runtime_files}),encoding="utf-8")
 
     def test_profile_roundtrip_rejects_shared_or_nested_data(self):
         file = self.root/"settings"/"profiles.json"
@@ -117,8 +125,9 @@ class ControlPanelTests(unittest.TestCase):
         test = Path(self.profiles["Smoke-test"]["bridge"])
         live = Path(self.profiles["Live"]["bridge"])
         (test/"circe-settings.json").write_text('{"private":"setting"}',encoding="utf-8")
-        with patch.object(panel,"ensure_idle"):
+        with patch.object(panel,"ensure_idle"), patch.object(panel,"verify_update_startup") as verify:
             backup = panel.update_installation(self.profiles,self.root,source=self.source)
+            verify.assert_called_once()
             self.assertIn("new",(test/"circe_bridge.py").read_text())
             self.assertIn("old",(live/"circe_bridge.py").read_text())
             self.assertEqual(json.loads((test/"circe-settings.json").read_text()),{"private":"setting"})
@@ -129,7 +138,7 @@ class ControlPanelTests(unittest.TestCase):
     def test_failed_install_keeps_prior_code(self):
         path = self.source/"Foundry"/"circe-pf2e-gm"/"module.json"
         path.write_text("invalid json",encoding="utf-8")
-        with patch.object(panel,"ensure_idle"), self.assertRaisesRegex(OSError,"rolled back"):
+        with patch.object(panel,"ensure_idle"), self.assertRaisesRegex(ValueError,"Invalid update file"):
             panel.update_installation(self.profiles,self.root,source=self.source)
         self.assertIn("old",(Path(self.profiles["Smoke-test"]["bridge"])/"circe_bridge.py").read_text())
         path.write_text('{"id":"circe-pf2e-gm"}',encoding="utf-8")
@@ -328,3 +337,78 @@ def main():
                 self.assertEqual(exits(),attempt)
         self.assertEqual(events.count(("log","saved safely")),2)
         self.assertIn(("log",self.profiles["Smoke-test"]["campaign"]),events)
+
+    def test_source_package_and_installed_files_share_non_python_contract(self):
+        bridge=self.source/"Python"
+        foundry=self.source/"Foundry/circe-pf2e-gm"
+        (bridge/"reference-data").mkdir()
+        (bridge/"reference-data/locale.json").write_text('{"region":"Example"}',encoding="utf-8")
+        (foundry/"ui").mkdir()
+        (foundry/"art").mkdir()
+        (foundry/"module.json").write_text(json.dumps({"id":"circe-pf2e-gm","esmodules":["ui/main.mjs"],
+            "styles":["ui/main.css"]}),encoding="utf-8")
+        (foundry/"ui/main.mjs").write_text('import "./dependency.mjs";',encoding="utf-8")
+        (foundry/"ui/dependency.mjs").write_text("export const ready = true;",encoding="utf-8")
+        (foundry/"ui/main.css").write_text(".pane {background: url('../art/logo.svg');}",encoding="utf-8")
+        (foundry/"art/logo.svg").write_bytes(b"<svg/>")
+        self.runtime_files["bridge"].append("reference-data/locale.json")
+        self.runtime_files["foundry"].extend(["ui/main.mjs","ui/main.css","ui/dependency.mjs","art/logo.svg"])
+        self.write_manifest()
+        package=self.root/"update.zip"
+        create_archive(self.source,package)
+        extracted=self.root/"verified-source"
+        with ZipFile(package) as archive:
+            archive.extractall(extracted)
+        files=declared_files(extracted)
+        self.assertEqual(validate_runtime(files),"new")
+        with patch.object(panel,"ensure_idle"), patch.object(panel,"verify_update_startup"):
+            backup=panel.update_installation(self.profiles,self.root,source=extracted)
+            self.assertEqual((Path(self.profiles["Smoke-test"]["bridge"])/"reference-data/locale.json").read_bytes(),
+                             (bridge/"reference-data/locale.json").read_bytes())
+            self.assertEqual((Path(self.profiles["Smoke-test"]["foundry"])/"art/logo.svg").read_bytes(),b"<svg/>")
+            panel.restore_installation(self.profiles,backup)
+        self.assertFalse((Path(self.profiles["Smoke-test"]["foundry"])/"art/logo.svg").exists())
+        (extracted/"Python/reference-data/locale.json").write_text("{}",encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"checksums"):
+            declared_files(extracted)
+
+    def test_missing_dependency_rejected_before_backup_or_copy(self):
+        self.runtime_files["bridge"].append("tables.json")
+        self.write_manifest()
+        with patch.object(panel,"ensure_idle"), patch.object(panel,"install_backup") as backup:
+            with self.assertRaisesRegex(ValueError,"Missing Python/tables.json"):
+                panel.update_installation(self.profiles,self.root,source=self.source)
+            backup.assert_not_called()
+        self.runtime_files["bridge"].pop()
+        self.runtime_files["foundry"].append("main.mjs")
+        self.write_manifest()
+        (self.source/"Foundry/circe-pf2e-gm/main.mjs").write_text('import("./view.mjs");',encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"view.mjs"):
+            validate_runtime(declared_files(self.source))
+
+    def test_real_startup_failure_rolls_back_a_complete_but_unbootable_payload(self):
+        target=Path(self.profiles["Smoke-test"]["bridge"])
+        db_path=Path(self.profiles["Smoke-test"]["campaign"])/"circe-campaign.sqlite3"
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("CREATE TABLE turns(id,campaign,player,gm)")
+            db.execute("INSERT INTO turns VALUES(1,'sample','Question','Answer')")
+        original=db_path.read_bytes()
+        (target/"circe-paths.json").write_text('{"local":"configuration"}',encoding="utf-8")
+        (self.source/"Python"/"circe_bridge.py").write_text(
+            "BRIDGE_VERSION = 'new'\n# CIRCE_PANEL_CONTROL\nraise RuntimeError('deliberately failed boot')\n",encoding="utf-8")
+        self.runtime_files["bridge"].append("new-table.json")
+        (self.source/"Python/new-table.json").write_text("{}",encoding="utf-8")
+        self.write_manifest()
+        with patch.object(panel,"ensure_idle"):
+            with self.assertRaisesRegex(OSError,"(?s)rolled back.*deliberately failed boot"):
+                panel.update_installation(self.profiles,self.root,source=self.source)
+        self.assertIn("old",(target/"circe_bridge.py").read_text())
+        self.assertFalse((target/"new-table.json").exists())
+        self.assertEqual((target/"circe-paths.json").read_text(),'{"local":"configuration"}')
+        self.assertEqual(db_path.read_bytes(),original)
+
+    def test_update_manifest_cannot_replace_user_configuration(self):
+        self.runtime_files["bridge"].append("Circe-settings.json")
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError,"Invalid bridge runtime files"):
+            declared_files(self.source)

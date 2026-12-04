@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.10
+
+- Bridge `10.1.0-dev.10`, Foundry module `9.7.0`.
+- Prepare an encounter from existing scene tokens, or accept an active-GM suggestion grounded in a narrated clash with a known NPC.
+- Use Foundry's native PF2e tracker for initiative, joining and leaving, round order, and permission-checked turn controls. Circe reads the current encounter after reconnecting and defers combat actions to Foundry.
+- Keep a Circe-prepared encounter's campaign opening linked to its saved narration. Hide secret combatants from model context and discard stale mechanical replies when the tracker changes.
+- Manually verified encounter creation, Perception and Stealth initiative, player and GM turn controls, round progression, persistence after restart, and ending combat in Foundry.
+- Use one runtime manifest to build and install Smoke-test updates. Check Python data files, Foundry assets and checksums, and verify bridge startup with disposable data. Restore the previous code if the copy or startup check fails.
+- See the [isolated combat smoke test](docs/COMBAT-SMOKE-TEST.md).
+
 ## v10.1.0-dev.9
 
 - Core merchant purchases, sales, stock limits and insufficient-funds handling passed the owner's native Foundry check. Use the merchant window for the verified workflow. Natural-language commerce remains experimental.

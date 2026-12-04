@@ -22,3 +22,16 @@ These instructions apply throughout CirceSource.
 - Preserve working execution and data-validation systems. A new interface should use the existing authority and verification for mechanical actions.
 - Timebox unreliable features. After meaningful implementation and evaluation attempts, report limitations and use the reliable gameplay path. Prioritize accuracy and campaign integrity over execution speed.
 - Distinguish fixtures, simulated integration and actual native Foundry verification. Report unverified behavior explicitly.
+
+## Foundry integration and custom systems
+
+- Prefer native Foundry functionality when it is reliable and suitable for Circe.
+- Keep Circe's architecture independent of Foundry's limitations.
+- Consider a custom implementation when native functionality is insufficient, restrictive, or unnecessarily complicated.
+- Use custom windows, combat trackers, interfaces, automation, and mechanical systems where they provide a meaningful improvement.
+- Preserve Pathfinder 2e rules accuracy regardless of implementation.
+- Maintain one authoritative source of mechanical state for each subsystem.
+- Prevent conflicts and synchronization issues between custom systems and Foundry.
+- Keep custom systems modular to support future standalone operation and additional TTRPG rulesets.
+
+Foundry is the current mechanical foundation. Choose the implementation that provides the best reliability, functionality, and player experience.

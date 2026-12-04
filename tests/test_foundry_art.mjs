@@ -7,9 +7,10 @@ import * as inventory from "../Foundry/circe-pf2e-gm/inventory.mjs";
 import * as currency from "../Foundry/circe-pf2e-gm/currency.mjs";
 import * as stock from "../Foundry/circe-pf2e-gm/merchant-stock.mjs";
 import * as shop from "../Foundry/circe-pf2e-gm/merchant-window.mjs";
+import * as combat from "../Foundry/circe-pf2e-gm/combat.mjs";
 
 const source = readFileSync(new URL("../Foundry/circe-pf2e-gm/circe-gm.mjs", import.meta.url), "utf8")
-    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock)\.mjs";\r?\n/gm, "");
+    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock|combat)\.mjs";\r?\n/gm, "");
 const actor = {getFlag: () => [], setFlag: async () => {}};
 
 function fixture(enabled=true, saved=new Map()) {
@@ -18,7 +19,7 @@ function fixture(enabled=true, saved=new Map()) {
     const settings = new Map();
     let ready;
     const context = vm.createContext({
-        ...inventory, ...currency, ...stock, ...shop,
+        ...inventory, ...currency, ...stock, ...shop, ...combat,
         game: {world: {id:"test"}, user: {id:"gm"}, users: {activeGM:{id:"gm"}},
             settings: {get: (_module, key) => key === "automaticArtwork" ? enabled :
                 saved.get(key) ?? settings.get(key)?.default,
@@ -526,4 +527,50 @@ test("native skill lookup supports an abbreviated Foundry skill collection", asy
     assert.equal(rollOptions[0],"action:climb");
     assert.equal(result.modifier,4);
     assert.equal(result.degree,"success");
+});
+
+test("a native turn change cancels a stale bridge inventory operation", async () => {
+    const {context, notifications} = fixture();
+    const hero = {id:"hero",uuid:"Actor.hero",type:"character",getFlag:()=>[],setFlag:async()=>{}};
+    context.getActiveActor=()=>hero;
+    const combatant={id:"current",actor:hero,name:"Hero",initiative:18};
+    context.game.scenes={viewed:{id:"scene"}};
+    context.game.combat={id:"combat",scene:"scene",started:true,round:1,turn:0,combatant,
+        turns:[combatant],combatants:{contents:[combatant]}};
+    context.fetch=async (_url,request)=>{
+        const sent=JSON.parse(request.body);
+        assert.equal(sent.combatState.round,1);
+        assert.equal(sent.combatState.playerTurn,true);
+        assert.equal(sent.combatState.key,undefined);
+        context.game.combat.round=2;
+        return response({action:"inventory-command",command:{kind:"drop",fields:["Torch"]}});
+    };
+    context.runInventoryCommand=async()=>assert.fail("A stale operation cannot execute");
+    await context.sendToPython("gm","I drop my torch.");
+    assert.ok(notifications.some(text=>text.includes("Foundry encounter changed")));
+});
+
+test("the active GM can decline a combat suggestion and confirmation rechecks canonical tokens", async () => {
+    const {context, notifications} = fixture();
+    const hero = {id:"hero",uuid:"Actor.hero",name:"Hero",type:"character",getFlag:()=>[]};
+    const foe = {id:"foe",uuid:"Actor.foe",name:"Kestrel",type:"npc",
+        flags:{"circe-pf2e-gm":{npcIdentity:"test:7"}}};
+    const tokens = [{id:"heroToken",actorId:hero.id,actor:hero,name:hero.name},
+        {id:"foeToken",actorId:foe.id,actor:foe,name:foe.name}];
+    context.getActiveActor=()=>hero;
+    context.game.user.isGM=true;
+    context.game.scenes={viewed:{id:"scene",tokens:{contents:tokens,get:id=>tokens.find(token=>token.id===id)}}};
+    context.game.system={id:"pf2e"};
+    context.game.combats={contents:[]};
+    const proposal={scene:"scene",turn:9,player:"heroToken",evidence:"Kestrel rushes you.",
+        opponents:[{npc:7,actor:"foe",token:"foeToken"}]};
+    context.CONFIG={Combat:{documentClass:{create:async()=>assert.fail("No encounter should be written")}}};
+    context.foundry={applications:{api:{DialogV2:{confirm:async()=>false}}}};
+    await context.confirmEncounter(proposal,hero,"scene");
+    context.foundry.applications.api.DialogV2.confirm=async()=>{
+        foe.flags["circe-pf2e-gm"].npcIdentity="test:8";
+        return true;
+    };
+    await context.confirmEncounter(proposal,hero,"scene");
+    assert.ok(notifications.some(text=>text.includes("suggested combatants changed")));
 });

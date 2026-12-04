@@ -2,6 +2,10 @@
 
 Set up the bridge and Foundry first. [Windows setup](../INSTALL.txt) · [Control Panel](../CONTROL-PANEL.md)
 
+## Combat and initiative
+
+Use **Prepare or join encounter with selected tokens** in Foundry Token Controls. Circe can also offer setup to the active GM when it recognizes a narrated clash and can match the participants. Roll initiative and advance turns through the native PF2e tracker. `(combat status)` reads the current tracker state. See the [combat smoke test](COMBAT-SMOKE-TEST.md) for setup, alternate initiative skills, permissions, and restart checks.
+
 ## Inventory and economy
 
 Natural turns use ordered action plans. Explicit inventory commands remain available. Confirmed transactions are stored internally, and ordinary success messages omit receipt IDs.
@@ -80,7 +84,7 @@ The narrator receives the verified public degree as a binding consequence. NPC d
 
 Clarifications ask about your character's goal, approach, or words. The GM supplies world rules, NPC duties, and check mechanics. For permit requests, Circe checks established facts and recent scene narration first. When a known checkpoint has no recorded procedure, Circe records a conservative local procedure in SQLite as a GM fact. This leaves the player's unresolved attempt out of the campaign journal and keeps the NPC's decision separate from the procedure.
 
-Visible checks show the skill, die, modifier, total, DC, and degree in chat. Secret check results and matching Manual rolls go to GMs only. Routine actions and OOC questions do not need a skill check. Circe uses player intent to distinguish sincere persuasion, deliberate deception, and threats. Opposed DCs and unsupported mechanics require clarification or manual resolution in Foundry. This checkpoint does not automate combat or a full PF2e action engine.
+Visible checks show the skill, die, modifier, total, DC, and degree in chat. Secret check results and matching Manual rolls go to GMs only. Routine actions and OOC questions do not need a skill check. Circe uses player intent to distinguish sincere persuasion, deliberate deception, and threats. Opposed DCs and unsupported mechanics require clarification or manual resolution in Foundry. This checkpoint prepares encounters and reads the native tracker. Use the Foundry sheet for combat actions.
 
 Optional inline `(roll)` or `(roll Athletics)` requests go through the same action, retry, and Foundry roll-mode checks. State the attempted action in the same message. A requested skill must match the one Circe adjudicates, and ordinary roleplay does not become a check just because it has a roll marker. If Circe asks a question, answer directly or in parentheses. Use `(answer TEXT)` if a short answer could be mistaken for OOC, or `(cancel action)` to clear the original action and its answers. Commands such as `(scene status)` still work during clarification. Unresolved attempts stay out of the campaign journal. Making an Impression can influence an NPC's inclination toward the actor. Duties, motives, and personal boundaries still constrain what the NPC can offer.
 

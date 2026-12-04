@@ -38,7 +38,7 @@ PyInstaller 6.22.3 builds the Windows panel. Its bootloader exception permits di
 
 The audited Windows packaging environment used altgraph 0.17.5, pefile 2024.8.26, and setuptools 84.2.1 (MIT), packaging 26.4 (Apache-2.0 or BSD-2-Clause), pywin32-ctypes 0.2.3 (BSD-3-Clause), and pyinstaller-hooks-contrib 2026.10 (package metadata lists Apache-2.0 and GPLv2 terms). These are tooling dependencies. Recheck the archive and the terms of any hook code copied into a distributed artifact when changing the recipe. [PyInstaller hooks terms](https://github.com/pyinstaller/pyinstaller-hooks-contrib/blob/master/LICENSE)
 
-The pink Circe PNG and ICO are produced by [Circe's drawing script](ControlPanel/make_icon.py). The illustrated roadmap is a Circe composition with Microsoft's Segoe UI rendered into the image. No font files are included. [Microsoft font redistribution FAQ](https://learn.microsoft.com/en-us/typography/fonts/font-faq)
+The pink Circe PNG and ICO are produced by [Circe's drawing script](ControlPanel/make_icon.py). The illustrated roadmap is a Circe composition with Microsoft's Segoe UI and Cambria rendered into the image. No font files are included. [Microsoft font redistribution FAQ](https://learn.microsoft.com/en-us/typography/fonts/font-faq)
 
 ## Windows executable notice pack
 
