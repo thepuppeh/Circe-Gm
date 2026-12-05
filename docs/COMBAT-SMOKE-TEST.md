@@ -153,4 +153,10 @@ Try Prone, Grabbed, Restrained and Immobilized before Stride or Step. With a sin
 6. Try Heal on a Dying ally and check that the spell restores HP and updates Dying and Wounded. If a spell can either heal or damage, choose the intended mode before resolving. Reopen the completed card and verify the same outcomes are displayed without another resource deduction or HP change.
 7. For an eligible ongoing spell with a linked active effect or area, use **Sustain** on a later turn. Check the native Sustain card, the one-action cost and the current duration. Spells with bespoke Sustain effects still require a GM ruling.
 
+### NPC spellcasting
+
+Enroll an NPC with a native spellcasting entry and start in **Confirm**. Check the proposed spell, rank and targets in the combat panel. Switch to **Automatic** to let Circe finish the NPC's turn. The NPC should use its existing spell slots, innate uses or Focus Points and leave player-controlled turns alone. Set the NPC to **Manual control** to handle the full turn yourself.
+
+Try a clustered group of opponents, move a friendly token into the area, then wound one of the caster's allies. Check that the caster avoids the unsafe area, considers available healing, and returns to a cantrip when limited options run out. An NPC can Sustain an already active spell when its verified area still benefits the NPC. Use the native spell card for unusual effects and target restrictions.
+
 Automatic areas currently use same-elevation tokens on square, five-foot grids. Review hidden or unusual targeting, custom spell consequences and unsupported linked effects with the GM. When a cast has an open review, check its native card and the actors before resuming.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+
 // Preferences order actions that the host has already derived from live mechanics.
 export const tacticalModes = ["manual", "confirm", "automatic"];
 export const tacticalProfiles = ["native", "instinctive", "hunter", "trained", "cautious", "bold"];
@@ -39,6 +40,24 @@ export function moraleState(profile, {hp, frightened, casualties, wounded, allie
   return {resolve,retreat:resolve < tolerance};
 }
 
+function spellScore(option,{profile,hp,lore,retreat}) {
+  if (option.kind==="sustain") return (retreat ? 18 : 46) + Math.min(option.affected,3)*5;
+  const {purpose,manual,distance=0,affected=1,injury=0,rank=1,atWill=false,scarce=false,threatened=false}=option;
+  const careful=profile==="trained" || profile==="cautious";
+  const economy=atWill ? 4 : -rank*(careful ? 4 : 2) - (scarce ? 6 : 0);
+  const coordination=(lore?.coordination ?? (profile==="trained" ? 3 : 2));
+  if (manual) {
+    if (retreat && purpose!=="heal") return 0;
+    return purpose==="heal" ? 20+injury*30 : (purpose==="offense" ? 20 : 15) + Math.min(affected,3)*2;
+  }
+  if (purpose==="heal") return 27+injury*32+coordination*3+economy+
+    (option.self ? (1-hp)*14 : 0)+(retreat && option.self ? 8 : 0)-(threatened ? 8 : 0);
+  if (retreat) return 8;
+  return 42+Math.min(affected-1,4)*(8+coordination)+economy-Math.max(0,option.attacks ?? 0)*6+
+    (lore?.aggression ?? 2)*2-(threatened && profile!=="bold" ? 12 : 0)-
+    (lore?.target==="nearest" || profile==="instinctive" ? distance*.15 : 0);
+}
+
 export function rankOptions(options, profile, {hp, frightened, actions, lore, morale, fearless}) {
   const cautious = profile !== "bold" && profile !== "instinctive";
   const retreat = !fearless && (morale?.retreat || (cautious &&
@@ -69,6 +88,8 @@ export function rankOptions(options, profile, {hp, frightened, actions, lore, mo
     } else if (kind === "reload") {
       score = actions > cost ? 39 : 15;
       if (retreat || (threatened && profile !== "bold")) score -= 20;
+    } else if (kind==="spell" || kind==="sustain" || (kind==="adjudicate" && option.purpose)) {
+      score=spellScore(option,{profile,hp,lore,retreat});
     } else if (kind === "stride" || kind === "step") {
       if (retreat && safety >= 5) score = 65 + Math.min(safety, 25) - (exposed ? 15 : 0);
       else if (option.keepDistance && safety > 0) score = 39 + Math.min(safety, 10) - (kind === "stride" && threatened ? 13 : 0);
@@ -76,6 +97,7 @@ export function rankOptions(options, profile, {hp, frightened, actions, lore, mo
         score = 15 + Math.min(progress, 25) +
           (entersReach && actions > 1 ? 12 : 0) - (afterDistance <= 0 ? 10 : 0);
       } else continue;
+      if (option.opensSpell && !retreat) score+=12;
       if (kind === "step" && threatened) score += 9;
       score -= option.travelCost * .2;
     } else continue;

@@ -5,6 +5,7 @@ import { behavior, moraleState, rankOptions } from "./tactical-npc.mjs";
 import { cachedCreatureTactics } from "./creature-profiles.mjs";
 import { cannotFight, combatantHealth, resolutionState } from "./encounter-resolution.mjs";
 import { activityRestriction, canStand } from "./conditions.mjs";
+import { npcSpellOptions } from "./tactical-spells.mjs";
 
 const hiddenConditions = ["hidden", "undetected", "unnoticed", "concealed"];
 const steps = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
@@ -123,7 +124,7 @@ export function hasTacticalTarget(combat, combatant, target, canvas) {
   return foesAndAllies(combat,combatant,canvas).foes.some(token=>token === target);
 }
 
-export function tacticalOptions(combat, context, ledger, canvas, profile) {
+export async function tacticalOptions(combat, context, ledger, canvas, profile) {
   const {combatant, token, conditions, speed} = context;
   const entry = ledger.entries[combatant.id];
   if (!entry || !token?.object || token.object.isAnimating || entry.round !== context.turn?.round || !mayAct(entry,conditions)) return [];
@@ -187,10 +188,14 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   }
   const mayStep = canPay("step") && speed >= 10 && !activityRestriction(conditions,"step");
   const mayStride = canPay("stride") && speed > 0 && !activityRestriction(conditions,"stride");
+  const spells=await npcSpellOptions(combat,context,entry,foes,[...allies,...fallen.map(member=>member.token)]);
+  options.push(...spells.options);
+  const spellRange=Math.max(0,...spells.reach);
+  const hasOffensiveSpell=spells.options.some(option=>option.kind==="spell" && option.purpose==="offense");
   if (foes.length && (mayStep || mayStride) && canvas.scene.grid.isSquare) {
     const desiredRange = {far:40,mixed:25,close:15}[lore?.distance] ?? 25;
     const effectiveRange = usableRanged.length
-      ? Math.max(10, Math.min(desiredRange, ...usableRanged.map(s => s.item.range.increment ?? desiredRange))) : meleeReach || 5;
+      ? Math.max(10, Math.min(desiredRange, ...usableRanged.map(s => s.item.range.increment ?? desiredRange))) : Math.max(meleeReach || 5,spellRange);
     for (const route of routes(context,entry,token,canvas,mayStride,mayStep)) {
       if (entry.tacticalVisited?.includes(pointKey(route.point))) continue;
       const from = token.getCenterPoint(route.point);
@@ -203,7 +208,8 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
       const safety = (Number.isFinite(afterDistance) ? afterDistance : nearest+10)-nearest;
       options.push({...route, id:route.kind+":"+pointKey(route.point), progress:nearest-afterDistance,
         afterDistance, safety, threatened, entersReach:afterDistance<=effectiveRange,
-        holdRange,
+        holdRange:holdRange || hasOffensiveSpell,
+        opensSpell:spellRange>0 && !hasOffensiveSpell && afterDistance<=spellRange,
         keepDistance:usableRanged.length > 0 && meleeReach < 10 && threatened && afterDistance <= effectiveRange,
         exposed:afterDistance<=5});
     }
@@ -247,7 +253,7 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
 
 export function reactiveThreats(combat, context, ledger, canvas, option) {
   if (!(["stride","stand","reload","medicine","healing-consumable","spell"].includes(option.kind) ||
-      (option.kind === "strike" && option.ranged))) return [];
+      (option.kind === "strike" && option.ranged)) || (option.kind==="spell" && option.manipulate===false)) return [];
   const {token, combatant} = context;
   const threats=[];
   const resolution=resolutionState(combat);

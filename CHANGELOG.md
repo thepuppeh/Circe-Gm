@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.21
+
+- Bridge `10.1.0-dev.21`, Foundry module `9.18.0`.
+- Enrolled NPCs consider the spells on their Foundry sheets alongside movement, Strikes and reloads. They compare visible targets, area coverage, wounds, morale and casting resources before choosing an action.
+- Automatic and Confirm mode use the same cast, action and target receipts as player-facing spellcasting. Where Circe can verify the effects, she resolves damage and healing after the native cast. Manual mode leaves control with the GM.
+- Circe can Sustain an eligible ongoing spell with a useful, safe measured area. Spell-specific effects, complex support spells, unusual targeting and the costs of a spell disrupted by Reactive Strike go to Take Over, Resume and Skip.
+- I tested a prepared rank-4 Fireball against three targets, friendly-fire avoidance, movement into cantrip range after spending the slot, spontaneous Heal on an ally, a Focus spell with one action left, and an innate cast held for Reactive Strike. I also checked Sustain, retreat under pressure, GM takeover and resume, and a completed cast across a Foundry restart.
+- That wraps up the six core Phase 4D milestones. I checked the dev.18 Medicine record for Treat Wounds, Battle Medicine, First Aid and native potion and elixir use before closing Phase 4D.
+- Automatic areas still use same-elevation tokens on square five-foot grids. Critical spell disruption has automated coverage. The native reaction test covered passing, and the restart test covered a completed cast. A crash during a native write remains unverified.
+
 ## v10.1.0-dev.20
 
 - Bridge `10.1.0-dev.20`, Foundry module `9.17.0`.

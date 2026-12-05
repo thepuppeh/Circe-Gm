@@ -1,10 +1,10 @@
-# Circe GM v10.1.0-dev.20
+# Circe GM v10.1.0-dev.21
 
-I can resolve spells from Circe’s combat panel now. I can pick targets or see who’s in a Foundry template, roll native Fortitude, Reflex, and Will saves, and apply supported damage and healing at the rank I cast. The panel also lets me Sustain supported ongoing spells.
+I can hand a spellcaster’s turn over to Circe now. In Foundry I watched a wizard find room for a Fireball without hitting an ally, then move closer and switch to a cantrip after using the slot. Another caster spent her turn healing a wounded ally. A cautious caster backed off when the fight turned against him.
 
-I tried a heightened Fireball with all four basic save outcomes, Electric Arc on two targets, and Heal on a Dying ally. Foundry handled incapacitation for Blindness. I used the linked Frightened condition for Fear and checked Haste’s native duration. A finished cast survived a Foundry restart without rolling or applying damage again.
+I also checked prepared, spontaneous, innate, and focus spells, plus Sustain and pausing for Reactive Strike. That wraps up the core Phase 4D milestones. I checked the earlier Medicine verification records before calling it done.
 
-Area previews work on square five-foot grids at the caster’s elevation. I still step in for unusual targets, spell-specific save outcomes, and bespoke Sustain effects. A crash during a native write is still unverified, so I’d check the actor and spell card before resuming.
+I still take over for tricky spell effects, unusual targets, and the costs of a spell disrupted by a reaction. Automatic areas work on square five-foot grids at the caster’s elevation. I tested passing a reaction and restarting after a finished cast. A crash during a native write is still unverified.
 
 Grab the Windows ZIP to try it. The standalone Control Panel is unsigned. The full-size roadmap and checksums are in the downloads.
 

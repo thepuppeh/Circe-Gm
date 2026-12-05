@@ -152,7 +152,7 @@ async function nativeAttack(plan,key,card) {
   });
   let roll;
   try {
-    roll=await plan.spell.rollAttack(nativeRollEvent(game.user.settings?.showCheckDialogs,card.blind),attackNumber,{
+    roll=await plan.spell.rollAttack(nativeRollEvent(!plan.tactical && game.user.settings?.showCheckDialogs,card.blind),attackNumber,{
       token:plan.caster,target:target.actor,extraRollOptions:[marker],
       ...(card.blind ? {messageMode:"blind"} : card.whisper?.length ? {messageMode:"gm"} : {}),
     });

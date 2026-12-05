@@ -16,7 +16,15 @@ export function spellTargetRule(value) {
     const number=match[2] ?? match[1];
     return {max:counts[number] ?? Number(number),alliance:match[4].startsWith("all") ? "allies" :
       match[4].startsWith("enem") ? "enemies" : null,living:match[3].includes("living"),undead:match[3].includes("undead"),
-      review:match[3].includes("willing")};
+      review:match[3].includes("willing"),willing:match[3].includes("willing")};
+  }
+  const undead=new RegExp(`^(?:up to )?${quantity} (willing )?undead$`).exec(text);
+  if (undead) return {max:counts[undead[1]] ?? Number(undead[1]),undead:true,
+    review:Boolean(undead[2]),willing:Boolean(undead[2])};
+  const alternatives=text.includes(" or ") ? text.split(" or ").map(spellTargetRule) : [];
+  if (alternatives.length>1 && alternatives.every(rule=>rule.max===1 && !rule.self && (!rule.review || rule.willing))) {
+    const willing=alternatives.some(rule=>rule.willing);
+    return {max:1,alternatives,review:willing,willing};
   }
   const all=/^(?:all|each) (creatures?|all(?:y|ies)|enem(?:y|ies))(?: in the area)?$/.exec(text);
   if (all) return {alliance:all[1].startsWith("all") ? "allies" : all[1].startsWith("enem") ? "enemies" : null};
@@ -27,6 +35,7 @@ export function targetAllowed(caster,token,rule) {
   const target=token.actor;
   if (!target?.isOfType?.("creature") || target.statuses?.has("dead") || token.hidden ||
       hidden.some(slug=>conditionActive(target,slug))) return false;
+  if (rule.alternatives) return rule.alternatives.some(alternative=>targetAllowed(caster,token,alternative));
   if (rule.self && caster.uuid!==token.uuid) return false;
   const ally=caster.actor.alliance && target.alliance===caster.actor.alliance;
   if (rule.alliance==="allies" && !(ally || caster.uuid===token.uuid)) return false;
@@ -49,10 +58,24 @@ export function linkedSpellRegions(card) {
   return Array.from(card.token?.parent.regions ?? []).filter(region=>region.flags.pf2e?.messageId===card.id);
 }
 
+export function nativeSpellArea(caster,spell,{x,y},rotation=0) {
+  const area=spell.system.area;
+  const size=area.value/5*caster.parent.grid.size;
+  const shapes={
+    burst:{type:"circle",x,y,radius:size},
+    cone:{type:"cone",x,y,angle:90,radius:size,rotation},
+    line:{type:"line",x,y,length:size,width:(area.width ?? 5)/5*caster.parent.grid.size,rotation},
+    emanation:{type:"emanation",x,y,radius:size,base:{type:"token",x:caster.x,y:caster.y,
+      width:caster.width,height:caster.height,shape:caster.shape}},
+  };
+  return {name:spell.name,shapes:[shapes[area.type]],levels:canvas.level?.id ? [canvas.level.id] : [],
+    flags:{pf2e:{areaShape:area.type,origin:spell.getOriginData()}}};
+}
+
 export function spellAreaTargets(card,regionId) {
   const caster=card.token;
   const area=card.item?.system.area;
-  const region=linkedSpellRegions(card).find(candidate=>candidate.id===regionId);
+  const region=typeof regionId==="string" ? linkedSpellRegions(card).find(candidate=>candidate.id===regionId) : regionId;
   const shape=region?.shapes?.[0];
   if (!canvas.ready || canvas.scene!==caster?.parent || !canvas.grid.isSquare || canvas.scene.grid.distance!==5 ||
       !caster.object || caster.object.isAnimating || !area || region?.areaShape!==area.type ||

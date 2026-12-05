@@ -115,3 +115,24 @@ test("linked compendium preparation sends only public description and reuses the
     }
   }
 });
+
+test("a disrupted spell keeps its durable window until the GM reconciles it",()=>{
+  let ledger=command(entry(),"reaction-window-open","npc","gate",{action:"spell",cost:2,
+    tacticKey:"spell:slot",label:"Native spell",fingerprint:"native-spell",
+    offers:[{actor:"pc",users:["player"],strikes:[{key:"fist",label:"Fist"}]}]});
+  ledger=command(ledger,"reaction-window-answer","pc","choice",{window:"gate",user:"player",key:"fist",operation:"choice-strike"});
+  ledger=command(ledger,"strike","pc","choice-strike",{reactionItem:"owned",event:"gate"});
+  ledger=finishOperation(ledger,"choice-strike","complete",{degree:3});
+  ledger=command(ledger,"reaction-window-result","pc","verified",{window:"gate"});
+  ledger=command(ledger,"intervention-open","npc","ticket",{category:"unsupported",key:"spell:slot",
+    intent:ledger.reactionWindow.label,reason:"Review the disrupted spell costs."});
+  ledger=readLedger(JSON.stringify(ledger));
+  assert.equal(ledger.reactionWindow.disrupted,true);
+  assert.equal(ledger.entries.npc.normal,3);
+  assert.equal(ledger.entries.pc.reaction,false);
+  ledger=command(ledger,"intervention-take-over","npc","take-over",{ticket:"ticket"});
+  ledger=command(ledger,"intervention-resume","npc","resume",{ticket:"ticket"});
+  assert.equal(ledger.reactionWindow,null);
+  assert.deepEqual(ledger.intervention.skipped,["spell:slot"]);
+  assert.equal(ledger.entries.npc.normal,3);
+});

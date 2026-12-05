@@ -2,7 +2,7 @@
 
 Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the conversation around them.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.20/Circe-GM-v10.1.0-dev.20-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.21/Circe-GM-v10.1.0-dev.21-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
@@ -14,7 +14,7 @@ Circe is a little project I started because I wanted a proper local AI gamemaste
 
 **Give the campaign a face.** ComfyUI can make portraits and scenery. You can keep a favourite portrait, regenerate it, or go back to an older version. The Windows Control Panel starts and stops the bridge, shows service health, and keeps test and live profiles separate. In Foundry you can choose different installed AI models for narration, planning, and memory.
 
-**Let NPCs take their turns.** I can hand individual NPCs over to Circe or approve their actions one at a time. She can use your creature lore to give different opponents their own tactics. A pack might scatter after losing allies while a sentinel holds its post. I can turn on **Pause for Reaction** to use an available Reactive Strike before the NPC moves on. If Circe gets stuck on a mechanical action, I can take over, resume from Foundry's current state, or skip it.
+**Let NPCs take their turns.** I can hand individual NPCs over to Circe or approve their actions one at a time. She can use your creature lore to give different opponents their own tactics. A pack might scatter after losing allies while a sentinel holds its post. Spellcasters use the spells they actually have in Foundry. They can look for a clear area, heal a wounded ally, or save a slot and use a cantrip. I can turn on **Pause for Reaction** to use an available Reactive Strike before the NPC moves on. If Circe gets stuck on a mechanical action, I can take over, resume from Foundry's current state, or skip it.
 
 **Finish a fight and get back to the story.** In the encounter panel I can record who got away, accept a surrender, or agree to a ceasefire. Circe can award XP through Foundry and transfer actual items from an NPC’s inventory. She saves the outcome so it can come up again later in the campaign.
 
@@ -46,11 +46,11 @@ The packaged Control Panel is for 64-bit Windows. You’ll need Python 3.10 or l
 
 ## What’s next?
 
-I’ve finished the six core combat milestones in Phase 4C, plus conditions, recovery, Medicine, and spell resolution. I still step in for unusual spell targets, effects with special save outcomes, and spells that do something extra each time they’re Sustained. NPC spellcasting is next. After combat, I’d like to tackle independent NPCs, settlements, factions, and economies.
+I’ve finished the core milestones in Phases 4C and 4D, from initiative and Medicine through NPC spellcasting. I still step in for unusual targets, tricky spell effects, and interrupted casts. Phase 4E is next. Longer term, I want to get back to the bit that started all this: a world with independent NPCs, settlements, factions, and economies.
 
-![Dark pink roadmap showing the combat, Medicine, and spellcasting milestones and plans for the living world](docs/roadmap.png)
+![Dark pink roadmap showing Phases 4C and 4D complete and plans for the living world](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.20/Circe-Living-World-Roadmap-dev.20.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.21/Circe-Living-World-Roadmap-dev.21.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

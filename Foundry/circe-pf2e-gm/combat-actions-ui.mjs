@@ -16,6 +16,7 @@ import {bindSpellCards, executeSpell, prepareSpell} from "./spellcasting.mjs";
 import {showSpellcasting, spellContextMatches} from "./spellcasting-ui.mjs";
 import {bindSpellResolution,mostRecentSpell,showSpellResolution} from "./spell-outcomes-ui.mjs";
 import {executeSustain,prepareSustain} from "./spell-sustain.mjs";
+import {npcSpellPositions,resolveNpcSpell,validateNpcSpellTargets} from "./tactical-spells.mjs";
 
 import { hasTacticalTarget, reactiveThreats, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
 import { cachedCreatureTactics, creatureProfileOverride, prepareCreatureTactics } from "./creature-profiles.mjs";
@@ -33,6 +34,7 @@ let selection = "";
 let status = "";
 let tacticalTimer;
 let tacticalBusy = false;
+let tacticalPlanning = false;
 let tacticalHold = false;
 let tacticalOffer = null;
 let tacticalReasoning = [];
@@ -208,13 +210,15 @@ function combatOperation(id, kind, key, details = {}) {
       request.targetName=care.patient?.name ?? combatant.name;
     } else if (kind==="spell") {
       const {caster,targets,positions}=details.casting;
-      spellStillValid=()=>isCurrent() && caster.uuid===combatant.token.uuid && spellContextMatches(caster,targets,positions);
+      spellStillValid=()=>isCurrent() && caster.uuid===combatant.token.uuid && (automatic ? npcSpellPositions : spellContextMatches)(caster,targets,positions);
       if (!spellStillValid()) throw Error("The caster, targets, or turn changed. Choose the spell again.");
       casting=await prepareSpell({...details.casting,combat,attacks:count});
-      if (casting.spell.traits.has("manipulate") &&
+      casting.tactical=Boolean(automatic);
+      if (!automatic && casting.spell.traits.has("manipulate") &&
           reactiveThreats(combat,context,previous,canvas,{kind:"spell"}).length)
         throw Error("Resolve the potential reaction through native Foundry, then record the action here.");
       if (!spellStillValid()) throw Error("The caster, targets, or turn changed. Choose the spell again.");
+      if (automatic) validateNpcSpellTargets(details.option,casting);
       request.cost=casting.cost;
       request.spellAttack=casting.attack;
       request.label=`${casting.name} · Rank ${casting.rank}`;
@@ -263,6 +267,12 @@ function combatOperation(id, kind, key, details = {}) {
       } else if (kind==="spell") {
         issued=true;
         const {resolution:_context,...outcome}=await executeSpell(casting,request.id,spellStillValid);
+        if (automatic) try {
+          await resolveNpcSpell(details.option,casting,outcome.spellMessage,spellStillValid);
+        } catch(error) {
+          await finish("review",{...outcome,summary:error.message});
+          throw error;
+        }
         await finish("complete",outcome);
       } else if (kind==="sustain") {
         issued=true;
@@ -588,6 +598,7 @@ function scheduleTactics() {
 }
 
 function describeOption(option) {
+  if (["spell","sustain"].includes(option.kind)) return option.label;
   if (option.kind === "strike") return option.label + " against " + option.target.name;
   if (option.kind === "reload") return "Reload " + option.label;
   if (option.kind === "end") return "End turn";
@@ -598,8 +609,8 @@ function describeOption(option) {
   return (option.kind === "step" ? "Step" : "Stride") + " · " + option.distance + " ft";
 }
 
-function chooseTactic(state) {
-  const options = availableTactics(state);
+async function chooseTactic(state) {
+  const options = await availableTactics(state);
   tacticalReasoning = options.slice(0,5).map(option=>describeOption(option) + " · " + option.score.toFixed(1));
   const {combat,context} = state;
   const record=resolutionState(combat);
@@ -607,11 +618,11 @@ function chooseTactic(state) {
   return options.find(option=>option.kind!=="surrender") ?? {id:"end",kind:"end"};
 }
 
-function availableTactics({combat,context,ledger,profile}) {
+async function availableTactics({combat,context,ledger,profile}) {
   const preference = profile === "native" ? creatureProfileOverride(context.combatant.actor) ?? profile : profile;
   const skipped = ledger.intervention?.skipped ?? [];
   if (skipped.includes("*")) return [];
-  return tacticalOptions(combat,context,ledger,canvas,preference).filter(option=>!skipped.includes(option.id));
+  return (await tacticalOptions(combat,context,ledger,canvas,preference)).filter(option=>!skipped.includes(option.id));
 }
 
 async function stopTactics(message, id) {
@@ -645,6 +656,13 @@ function showCombatIntervention(combat,ledger) {
 }
 
 async function considerTactics() {
+  if (tacticalPlanning) return;
+  tacticalPlanning=true;
+  try {await planTactic();}
+  finally {tacticalPlanning=false;}
+}
+
+async function planTactic() {
   const state = tacticalContext();
   if (!state || tacticalBusy || queued || pendingMoves.size) return;
   try {
@@ -661,9 +679,11 @@ async function considerTactics() {
         "Finish or end the manually opened movement activity before resuming.");
       return;
     }
-    const option = chooseTactic(state);
-    if (option.kind === "adjudicate") {
-      await askGMIntervention(state,"unsupported",option,option.reason);
+    const option = await chooseTactic(state);
+    const current=tacticalContext();
+    if (!current || tacticalStamp(current)!==tacticalStamp(state) || current.ledger.tactics.mode!==ledger.tactics.mode ||
+        current.ledger.entries[turn.id]?.spent!==ledger.entries[turn.id]?.spent || queued || tacticalBusy) {
+      scheduleTactics();
       return;
     }
     if (context.token.object?.isAnimating) return scheduleTactics();
@@ -695,6 +715,11 @@ async function considerTactics() {
         return render();
       }
       if (window.disrupted) {
+        if (window.action==="spell") {
+          await askGMIntervention(state,"unsupported",{kind:"spell",id:window.tacticKey,label:window.label},
+            "A critical Reactive Strike disrupted the spell. Record its action and spell resource costs in Foundry before resuming.");
+          return;
+        }
         await command("activity",turn.id,{cost:window.cost,disruptedWindow:window.id});
         notify("The critical Reactive Strike disrupted the NPC’s reload.");
         return;
@@ -704,9 +729,13 @@ async function considerTactics() {
         return;
       }
     }
+    if (option.kind==="adjudicate") {
+      await askGMIntervention(state,"unsupported",option,option.reason);
+      return;
+    }
     const {offers,manual} = availableReactions(state,option);
     if (!window && offers.length) {
-      await command("reaction-window-open",turn.id,{fingerprint,offers,action:option.kind,cost:option.cost,tacticKey:option.id});
+      await command("reaction-window-open",turn.id,{fingerprint,offers,action:option.kind,cost:option.cost,tacticKey:option.id,label:option.label});
       return;
     }
     if (ledger.tactics.mode === "confirm" || manual) {
@@ -727,9 +756,11 @@ async function finishTacticalTurn(state) {
     const moves = notes.filter(note=>["step","stride"].includes(note.kind));
     const attacks = notes.filter(note=>note.kind==="strike");
     const reload = notes.some(note=>note.kind==="reload");
+    const spells=notes.filter(note=>["spell","sustain"].includes(note.kind));
     const summary = [
       moves.length && (moves.length===1 && moves[0].kind==="step" ? "steps into a new position" : "moves across the field"),
       reload && "reloads",
+      spells.length && (spells.length===1 ? (spells[0].kind==="sustain" ? "keeps a spell going" : "casts "+spells[0].label) : "weaves several spells"),
       attacks.length && (attacks.every(note=>note.target===attacks[0].target)
         ? "strikes at " + attacks[0].target : "turns their attacks on several foes"),
     ].filter(Boolean);
@@ -768,9 +799,12 @@ async function executeTactic(state, option, approved = false) {
       await finishTacticalTurn(state);
     } else if (option.kind === "surrender") {
       await offerSurrender(combat,[turn.id],"They offer to stop fighting if spared.");
-    } else if (["strike","reload","stand"].includes(option.kind)) {
+    } else if (["strike","reload","stand","spell","sustain"].includes(option.kind)) {
       const before = read(combat).operation?.id;
-      await combatOperation(turn.id,option.kind,option.key,{tactical:true,target:option.target,ammo:option.ammo,tacticKey:option.id});
+      const casting=option.kind==="spell" ? {caster:context.token,key:option.key,targets:option.targets,
+        positions:option.positions} : undefined;
+      await combatOperation(turn.id,option.kind,option.key,{tactical:true,target:option.target,ammo:option.ammo,
+        tacticKey:option.id,casting,option,card:option.card});
       const operation = read(combat)?.operation;
       nativeAttempt = operation?.id !== before && operation?.status !== "cancelled";
       if (isCurrent() && (operation?.id === before || operation?.status !== "complete")) {
@@ -802,8 +836,11 @@ async function executeTactic(state, option, approved = false) {
       if (option.withdrawing) await markWithdrawing(combat,turn.id);
     }
   } catch (error) {
+    const operation=read(combat)?.operation;
+    nativeAttempt ||= operation?.status==="review" && operation.tacticKey===option.id && operation.sequence===state.ledger.sequence;
+    const spellName=option.name ? " " + option.name + "." : "";
     await askGMIntervention(state,nativeAttempt ? "unverified" : "temporary",option,nativeAttempt ?
-      "Check which effects Foundry applied. Continuing will skip this operation rather than replay it." :
+      "Check which effects Foundry applied."+spellName+" Continuing will skip this operation rather than replay it." :
       "Check the target, position or equipment, then resume to plan from the current state.",error);
   } finally {
     tacticalBusy = false;
@@ -812,18 +849,26 @@ async function executeTactic(state, option, approved = false) {
   }
 }
 
-function confirmTactic() {
+async function confirmTactic() {
   const state = tacticalContext();
   const offer = tacticalOffer;
   if (!offer || !state || tacticalStamp(state)!==offer.stamp ||
       (state.ledger.tactics.mode!=="confirm" && !offer.reaction)) return;
-  const current = chooseTactic(state);
+  let current;
+  try {current=await chooseTactic(state);}
+  catch(error) {
+    await askGMIntervention(state,"temporary",offer.option,"Review the native actor and targets before resuming.",error);
+    return;
+  }
+  const fresh=tacticalContext();
+  if (!fresh || tacticalOffer!==offer || tacticalStamp(fresh)!==offer.stamp ||
+      fresh.ledger.tactics.mode!==state.ledger.tactics.mode || queued || tacticalBusy) return;
   const {offers,manual:reaction} = availableReactions(state,current);
   if (offers.length && state.ledger.reactionWindow?.status !== "ready") {
     scheduleTactics();
     return;
   }
-  if (current.id !== offer.option.id || reaction !== offer.reaction ||
+  if (current.id !== offer.option.id || current.aim!==offer.option.aim || reaction !== offer.reaction ||
       JSON.stringify(current.path) !== JSON.stringify(offer.option.path)) {
     tacticalOffer = {stamp:tacticalStamp(state),option:current,reaction};
     render();

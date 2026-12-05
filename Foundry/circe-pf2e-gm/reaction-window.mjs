@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 export function reactionFingerprint(option, context, entry) {
-  return JSON.stringify([option.kind,option.key,option.target?.uuid,option.path,context.anchor,
-    entry.normal,entry.extra,entry.attacks,entry.spent]);
+  const parts=[option.kind,option.key,option.target?.uuid,option.path,context.anchor,
+    entry.normal,entry.extra,entry.attacks,entry.spent];
+  if (option.aim) parts.push(option.aim);
+  return JSON.stringify(parts);
 }
 
 export function reactionStillMatches(window, sequence, option, context, entry) {
@@ -21,7 +23,8 @@ export function applyReactionWindow(ledger, command, isCurrent) {
     }
     ledger.reactionWindow = {
       id:command.id, sequence:ledger.sequence, fingerprint:command.fingerprint, offers:command.offers,
-      actor:command.actor, action:command.action, tacticKey:command.tacticKey, cost:command.cost, responded:[], status:"open",
+      actor:command.actor, action:command.action, tacticKey:command.tacticKey, cost:command.cost,
+      label:command.label, responded:[], status:"open",
     };
     return;
   }
@@ -53,7 +56,7 @@ export function applyReactionWindow(ledger, command, isCurrent) {
     }
     window.responded.push(command.actor);
     window.status = "open";
-    if (operation.degree === 3 && window.action === "reload") {
+    if (operation.degree === 3 && ["reload","spell"].includes(window.action)) {
       window.disrupted = true;
       window.status = "ready";
     }

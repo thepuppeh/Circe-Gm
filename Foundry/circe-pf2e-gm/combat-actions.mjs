@@ -192,8 +192,10 @@ export function applyCommand(previous, command, context) {
       // The GM has reconciled the native position. Keep the reservation and
       // any confirmed segment, and close only the abandoned tactical route.
       if (entry.movement?.tactical || manualMove) entry.movement=null;
-      if (ledger.reactionWindow?.status === "resolving") {
-        ledger.events=ledger.events.filter(event=>event.id!==ledger.reactionWindow.id);
+      const window=ledger.reactionWindow;
+      if (window?.status==="resolving" || (window?.disrupted && window.action==="spell" &&
+          updated.skipped.includes(window.tacticKey))) {
+        ledger.events=ledger.events.filter(event=>event.id!==window.id);
         ledger.reactionWindow=null;
       }
     }
