@@ -35,3 +35,10 @@ These instructions apply throughout CirceSource.
 - Keep custom systems modular to support future standalone operation and additional TTRPG rulesets.
 
 Foundry is the current mechanical foundation. Choose the implementation that provides the best reliability, functionality, and player experience.
+
+## GM intervention and recovery
+
+- Use the shared GM intervention pattern for unsupported mechanics, consequential ambiguity and execution failures. Pause only the affected automation and explain the intended action, the blocking reason and what the GM needs to resolve.
+- Offer Take Over, Resume and Skip. On Resume, read authoritative state again. Preserve verified effects and budgets, and never replay a write whose result is already complete or uncertain.
+- Keep a durable hand-off and idempotent operation receipts wherever the subsystem has persistent execution. Stop repeating the same failed operation after a bounded retry. Separate temporary failures from unsupported mechanics and unresolved native outcomes.
+- Leave routine narration and minor uncertainty in the normal flow. Put technical details in diagnostics. Apply this pattern to combat, spellcasting, exploration, crafting, world simulation and future automation.

@@ -1,5 +1,7 @@
 import { encounterState } from "./combat.mjs";
 import { tacticalModes, tacticalProfiles } from "./tactical-npc.mjs";
+import { changeIntervention } from "./gm-intervention.mjs";
+import { applyReactionWindow } from "./reaction-window.mjs";
 
 export const ACTION_FLAG = "encounterActions";
 const costs = new Set([0, 1, 2, 3]);
@@ -78,6 +80,8 @@ export function observeTurn(previous, turn, conditions = {}, previousConditions)
     ending.normal = ending.extra = 0;
   }
   ledger.turn = turn;
+  delete ledger.reactionWindow;
+  delete ledger.intervention;
   ledger.sequence += 1;
   if (!turn || turn.round < ledger.newestRound) return ledger;
   ledger.newestRound = Math.max(ledger.newestRound, turn.round);
@@ -166,7 +170,27 @@ export function applyCommand(previous, command, context) {
     movement: entry.movement, reaction: entry.reaction,
   } : null;
 
-  if (kind === "tactics") {
+  if (kind.startsWith("intervention-")) {
+    requireRule(current, "Only the current automation can be reconciled.");
+    const pending = ledger.operation?.status === "pending";
+    const manualMove = ledger.intervention?.current?.key === "manual-movement" && entry.movement;
+    if (manualMove && kind === "intervention-resume") return previous;
+    const updated = changeIntervention(ledger.intervention,{...command,pending});
+    if (updated === ledger.intervention) return previous;
+    if (!updated.current) {
+      // The GM has reconciled the native position. Keep the reservation and
+      // any confirmed segment, and close only the abandoned tactical route.
+      if (entry.movement?.tactical || manualMove) entry.movement=null;
+      if (ledger.reactionWindow?.status === "resolving") {
+        ledger.events=ledger.events.filter(event=>event.id!==ledger.reactionWindow.id);
+        ledger.reactionWindow=null;
+      }
+    }
+    ledger.intervention=updated;
+  } else if (kind.startsWith("reaction-window-")) {
+    applyReactionWindow(ledger,command,isCurrent);
+    if (kind === "reaction-window-open") addEvent(ledger,{id:command.id,kind:"interrupt",actor:command.actor});
+  } else if (kind === "tactics") {
     const tactics = ledger.tactics ??= {mode:"manual", paused:false, profiles:{}};
     if (command.mode !== undefined) {
       requireRule(tacticalModes.includes(command.mode), "Unknown NPC automation mode.");
@@ -251,6 +275,7 @@ export function applyCommand(previous, command, context) {
         entry.movement = { id: command.id, kind, anchor, used: 0, limit: kind === "step" ? 5 : speed };
         if (command.tactical) {
           entry.movement.tactical = true;
+          entry.movement.tacticKey = command.tacticKey;
           entry.tacticalVisited ??= [anchor.split(":").slice(1,3).join(":")];
         }
       }
@@ -260,6 +285,12 @@ export function applyCommand(previous, command, context) {
         entry.normal -= cost;
       }
       entry.spent += cost;
+      if (command.disruptedWindow) {
+        const window = ledger.reactionWindow;
+        requireRule(window?.id === command.disruptedWindow && window.status === "ready" && window.disrupted &&
+          window.actor === command.actor, "The disrupted NPC activity changed.");
+        ledger.reactionWindow = null;
+      }
       if (kind === "strike" || kind === "attack-activity") entry.attacks = (entry.attacks ?? 0) + 1;
     }
   }
@@ -267,7 +298,7 @@ export function applyCommand(previous, command, context) {
   if (operation) ledger.operation = {
     id: command.id, kind, actor: command.actor, sequence: ledger.sequence, status: "pending",
     label: command.label, target: command.target, targetName: command.targetName, payment, trigger: command.event,
-    tactical: command.tactical,
+    tactical: command.tactical, tacticKey:command.tacticKey,
   };
   entry.receipts.push(command.id);
   ledger.entries[command.actor] = entry;

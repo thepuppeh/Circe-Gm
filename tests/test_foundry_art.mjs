@@ -8,9 +8,10 @@ import * as currency from "../Foundry/circe-pf2e-gm/currency.mjs";
 import * as stock from "../Foundry/circe-pf2e-gm/merchant-stock.mjs";
 import * as shop from "../Foundry/circe-pf2e-gm/merchant-window.mjs";
 import * as combat from "../Foundry/circe-pf2e-gm/combat.mjs";
+import { requestGMIntervention } from "../Foundry/circe-pf2e-gm/gm-intervention.mjs";
 
 const source = readFileSync(new URL("../Foundry/circe-pf2e-gm/circe-gm.mjs", import.meta.url), "utf8")
-    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock|combat)\.mjs";\r?\n/gm, "");
+    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock|combat|gm-intervention)\.mjs";\r?\n/gm, "");
 const actor = {getFlag: () => [], setFlag: async () => {}};
 
 function fixture(enabled=true, saved=new Map()) {
@@ -19,7 +20,7 @@ function fixture(enabled=true, saved=new Map()) {
     const settings = new Map();
     let ready;
     const context = vm.createContext({
-        ...inventory, ...currency, ...stock, ...shop, ...combat,
+        ...inventory, ...currency, ...stock, ...shop, ...combat, requestGMIntervention,
         game: {world: {id:"test"}, user: {id:"gm"}, users: {activeGM:{id:"gm"}},
             settings: {get: (_module, key) => key === "automaticArtwork" ? enabled :
                 saved.get(key) ?? settings.get(key)?.default,
@@ -573,4 +574,31 @@ test("the active GM can decline a combat suggestion and confirmation rechecks ca
     };
     await context.confirmEncounter(proposal,hero,"scene");
     assert.ok(notifications.some(text=>text.includes("suggested combatants changed")));
+});
+
+test("inventory intervention leaves uncertain writes alone and reconciles only with GM confirmation", async () => {
+    const {context} = fixture();
+    const id = "unverified-inventory";
+    const records = {[id]:{state:"review"}};
+    const actions = [];
+    context.requestGMIntervention = async () => "intervention-skip";
+    context.inventoryBridgeRequest = async (_url,_campaign,_actor,key,kind) => {
+        actions.push([key,kind]);
+        return {closed:true};
+    };
+    context.foundry = {applications:{api:{DialogV2:{confirm:async () => true}}}};
+    const sourceActor = {
+        name:"Test",
+        getFlag:() => records,
+        setFlag:async (_module,_name,latest) => Object.assign(records,latest),
+    };
+    await context.reviewInventoryWrite("bridge","world",sourceActor,id,"Reload supplies");
+    assert.equal(records[id].state,"review");
+    assert.deepEqual(actions,[]);
+    context.requestGMIntervention = async () => "intervention-resume";
+    await context.reviewInventoryWrite("bridge","world",sourceActor,id,"Reload supplies");
+    assert.equal(records[id].state,"acknowledged");
+    assert.deepEqual(actions,[[id,"inventory-close"]]);
+    await context.reviewInventoryWrite("bridge","world",sourceActor,id,"Reload supplies");
+    assert.deepEqual(actions,[[id,"inventory-close"]]);
 });

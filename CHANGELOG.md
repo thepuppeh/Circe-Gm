@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.14
+
+- Bridge `10.1.0-dev.14`, Foundry module `9.11.0`.
+- Circe can read public creature notes and your local PDFs to infer tactical preferences. She caches the profiles and keeps the citations beside them. Creatures without matching lore use the existing deterministic profiles.
+- Added Take Over, Resume and Skip for blocked combat automation. Completed actions stay recorded, and interrupted native writes are never replayed on Resume. The shared controls also support inventory recovery.
+- Let visible casualties, injuries, nearby leadership and numerical odds influence when individual creatures retreat. Surrender and encounter resolution are planned for Phase 4C.6.
+- Offer owned Reactive Strikes before a qualifying NPC action when the player enables **Pause for Reaction**.
+- Verified separate-player Pass, toggle-off and critical Reactive Strike stopping a native reload. Also verified GM takeover and resumption, contrasting retreat and hold-ground behaviour across six native rounds, and source-backed cache reuse through local Ollama.
+
 ## v10.1.0-dev.13
 
 - Bridge `10.1.0-dev.13`, Foundry module `9.10.0`.

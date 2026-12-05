@@ -15,6 +15,7 @@
       "circe_art.py",
       "circe_bridge.py",
       "conversation.py",
+      "creature_tactics.py",
       "encounter.py",
       "inventory_history.py",
       "lance_memory.py",
@@ -42,12 +43,15 @@
       "combat-actions.mjs",
       "combat-strikes.mjs",
       "combat.mjs",
+      "creature-profiles.mjs",
       "currency.mjs",
+      "gm-intervention.mjs",
       "inventory.mjs",
       "merchant-stock.mjs",
       "merchant-window.css",
       "merchant-window.mjs",
       "module.json",
+      "reaction-window.mjs",
       "tactical-foundry.mjs",
       "tactical-npc.mjs"
     ]

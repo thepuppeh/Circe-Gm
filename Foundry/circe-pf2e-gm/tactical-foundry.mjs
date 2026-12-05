@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ammunition, prepareStrike, preparedStrikes, reloadOptions, strikeVariant } from "./combat-strikes.mjs";
 import { actorConditions, mayAct, reactionItems, validateMovement } from "./combat-actions.mjs";
-import { behavior, rankOptions } from "./tactical-npc.mjs";
+import { behavior, moraleState, rankOptions } from "./tactical-npc.mjs";
+import { cachedCreatureTactics } from "./creature-profiles.mjs";
 
 const hiddenConditions = ["hidden", "undetected", "unnoticed", "concealed"];
 const steps = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
@@ -109,7 +110,7 @@ function foesAndAllies(combat, combatant, canvas) {
         token.actor === combatant.actor || token.parent !== canvas.scene || token.level !== origin.level ||
         token.elevation !== origin.elevation || !other.actor || other.actor.isDead ||
         hiddenConditions.some(slug => other.actor.hasCondition?.(slug))) continue;
-    if (other.actor.alliance === alliance) teams.allies.push(token);
+    if (other.actor.alliance === alliance && hasLine(origin.object, token.object)) teams.allies.push(token);
     else if (["party","opposition"].includes(other.actor.alliance) && hasLine(origin.object, token.object)) teams.foes.push(token);
   }
   return teams;
@@ -126,6 +127,7 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   const {foes,allies} = foesAndAllies(combat,combatant,canvas);
   if (!foes.length) return [];
   const actor = combatant.actor;
+  const lore = profile === "native" ? cachedCreatureTactics(actor)?.profile : null;
   const policy = ledger.quickened[combatant.id];
   const canPay = kind => entry.normal > 0 || (entry.extra > 0 &&
     (policy === "any" || policy === kind || (policy === "move" && ["stride","step"].includes(kind))));
@@ -173,8 +175,9 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   const mayStep = canPay("step") && speed >= 10;
   const mayStride = canPay("stride") && speed > 0;
   if ((mayStep || mayStride) && !conditions.immobilized && canvas.scene.grid.isSquare) {
+    const desiredRange = {far:40,mixed:25,close:15}[lore?.distance] ?? 25;
     const effectiveRange = usableRanged.length
-      ? Math.max(10, Math.min(25, ...usableRanged.map(s => s.item.range.increment ?? 25))) : meleeReach || 5;
+      ? Math.max(10, Math.min(desiredRange, ...usableRanged.map(s => s.item.range.increment ?? desiredRange))) : meleeReach || 5;
     for (const route of routes(context,entry,token,canvas,mayStride,mayStep)) {
       if (entry.tacticalVisited?.includes(pointKey(route.point))) continue;
       const from = token.getCenterPoint(route.point);
@@ -193,15 +196,29 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
     }
   }
   const hp=actor.system.attributes.hp;
+  const health=hp?.max>0 ? hp.value/hp.max : 1;
   const frightened=actor.getCondition?.("frightened")?.value ?? 0;
-  return rankOptions(options,behavior(profile,actor.system.abilities?.int?.mod),{
-    hp:hp?.max>0 ? hp.value/hp.max : 1, frightened, actions:entry.normal+entry.extra,
+  const fearless=Boolean(actor.traits?.has("mindless") || actor.system.attributes.immunities?.some(item=>item.type==="frightened"));
+  const casualties=Array.from(combat.combatants).filter(member=>
+    member !== combatant && !member.hidden && member.token?.object && !member.token.hidden &&
+    member.actor?.alliance===actor.alliance && (member.isDefeated || member.actor.isDead) &&
+    member.token.level===token.level && hasLine(token.object,member.token.object)).length;
+  const wounded=allies.filter(ally=>{
+    const allyHp=ally.actor.system.attributes.hp;
+    return allyHp?.max>0 && allyHp.value/allyHp.max<=.5;
+  }).length;
+  const leader=Math.max(0,...allies.filter(ally=>token.object.distanceTo(ally.object)<=30)
+    .map(ally=>cachedCreatureTactics(ally.actor)?.profile.leadership ?? 0));
+  const morale=moraleState(lore,{hp:health,frightened,casualties,wounded,allies:allies.length,foes:foes.length,leader,fearless});
+  return rankOptions(options,behavior(profile,actor.system.abilities?.int?.mod ?? lore?.intelligence),{
+    hp:health, frightened, actions:entry.normal+entry.extra, lore, morale, fearless,
   });
 }
 
-export function mayTriggerReactiveStrike(combat, context, ledger, canvas, option) {
-  if (!(option.kind === "stride" || option.kind === "reload" || (option.kind === "strike" && option.ranged))) return false;
+export function reactiveThreats(combat, context, ledger, canvas, option) {
+  if (!(option.kind === "stride" || option.kind === "reload" || (option.kind === "strike" && option.ranged))) return [];
   const {token, combatant} = context;
+  const threats=[];
   for (const foe of combat.combatants) {
     const entry = ledger.entries[foe.id];
     const other = foe.token;
@@ -213,13 +230,14 @@ export function mayTriggerReactiveStrike(combat, context, ledger, canvas, option
     const reach = Math.max(0,...preparedStrikes(foe.actor).filter(strike=>!strike.item.isRanged)
       .map(strike=>foe.actor.getReach({action:"attack",weapon:strike.item})));
     if (!reach) continue;
-    if (other.object.distanceTo(token.object,{reach}) <= reach && hasLine(other.object,token.object)) return true;
-    if (option.kind === "stride" && option.path.slice(0,-1).some(point => {
+    const atStart = other.object.distanceTo(token.object,{reach}) <= reach && hasLine(other.object,token.object);
+    const later = !atStart && option.kind === "stride" && option.path.slice(0,-1).some(point => {
       const from = other.getCenterPoint();
       const to = token.getCenterPoint(point);
       return canvas.grid.measurePath([from,to]).distance <= reach &&
         !other.object.checkCollision(to,{type:"move"});
-    })) return true;
+    });
+    if (atStart || later) threats.push({member:foe,atStart});
   }
-  return false;
+  return threats;
 }

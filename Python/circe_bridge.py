@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write, render_recollection
 from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
+from creature_tactics import prepare_tactics
 from memory_evidence import decode_extraction
 from scene_protocol import SCENE_INSTRUCTIONS, SCENE_SCHEMA, SPEECH, checked_quote
 from encounter import ASSESSMENT, available_opponents, encounter_proposal, encounter_state, narrative_context
@@ -44,7 +45,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.13"
+BRIDGE_VERSION = "10.1.0-dev.14"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -2085,6 +2086,7 @@ class BridgeServer(ThreadingHTTPServer):
 
     def __init__(self, address, handler):
         self.command_lock=threading.Lock()
+        self.profile_lock=threading.Lock()
         self.active_action=""
         self.active_campaign=""
         self.draining=False
@@ -2187,6 +2189,22 @@ class TesterHandler(BaseHTTPRequestHandler):
                           else {"models": MODELS.validate_settings(data.get("models"))})
             except (OSError, ValueError, KeyError) as error:
                 result = {"error": str(error)}
+            return self.send_result(result)
+        if data.get("action") == "creature-tactics":
+            if not self.server.profile_lock.acquire(blocking=False):
+                return self.send_result({"origin":"fallback","reason":"Another creature profile is being prepared."})
+            try:
+                if MEMORY is None or data.get("gmControl") is not True:
+                    raise ValueError("Only the active Foundry GM can prepare a creature profile.")
+                model = MODELS.select(data.get("models"), fallback=True)["planner"]
+                result = prepare_tactics(MEMORY.connect, data, LORE.search,
+                    lambda system, prompt, schema: chat(model, system, prompt, format=schema,
+                        timeout=65, require_complete=True, think=False, options={"temperature": 0, "num_predict": 650}),
+                    model)
+            except (OSError, sqlite3.Error, ValueError, KeyError) as error:
+                result = {"origin":"fallback","reason":str(error)}
+            finally:
+                self.server.profile_lock.release()
             return self.send_result(result)
         if not RULESET.accepts_payload(data):
             return self.send_error(400)

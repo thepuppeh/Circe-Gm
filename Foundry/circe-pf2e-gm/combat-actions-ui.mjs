@@ -5,7 +5,10 @@ import {
 } from "./combat-actions.mjs";
 import { dealStrikeDamage, degrees, prepareStrike, preparedStrikes, reloadOptions, rollStrike, strikeVariant } from "./combat-strikes.mjs";
 
-import { hasTacticalTarget, mayTriggerReactiveStrike, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
+import { hasTacticalTarget, reactiveThreats, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
+import { cachedCreatureTactics, creatureProfileOverride, prepareCreatureTactics } from "./creature-profiles.mjs";
+import { reactionFingerprint, reactionStillMatches, remainingOffers } from "./reaction-window.mjs";
+import { renderIntervention } from "./gm-intervention.mjs";
 import { canAdvanceAutomatically, mayAutomate, tacticalModes, tacticalProfiles } from "./tactical-npc.mjs";
 
 const MODULE = "circe-pf2e-gm";
@@ -21,6 +24,7 @@ let tacticalBusy = false;
 let tacticalHold = false;
 let tacticalOffer = null;
 let tacticalReasoning = [];
+let reactionSending = false;
 const selectedStrikes = new Map();
 
 function writer() {
@@ -117,12 +121,14 @@ function combatOperation(id, kind, key, details = {}) {
   const initial = read(combat);
   const stampedTurn = encounterTurn(combat);
   const automatic = details.tactical;
-  const target = kind === "strike" ? (automatic ? details.target : currentTarget()) : null;
-  const targetMatches = () => automatic ? target?.parent?.tokens.get(target.id) === target : currentTarget()?.uuid === target?.uuid;
-  if (!writer() || queued || pendingMoves.size || !stampedTurn || !initial) return;
+  const interrupt = details.window;
+  const target = kind === "strike" ? (automatic || interrupt ? details.target : currentTarget()) : null;
+  const targetMatches = () => automatic || interrupt ? target?.parent?.tokens.get(target.id) === target :
+    currentTarget()?.uuid === target?.uuid;
+  if (!writer() || (queued && !interrupt) || pendingMoves.size || !stampedTurn || !initial) return;
   const request = {
-    kind, actor: id, id: foundry.utils.randomID(), turn: stampedTurn.key, sequence: initial.sequence,
-    reactionItem: details.reactionItem, event: details.event, tactical: Boolean(automatic),
+    kind, actor: id, id: details.id ?? foundry.utils.randomID(), turn: stampedTurn.key, sequence: initial.sequence,
+    reactionItem: details.reactionItem, event: details.event, tactical: Boolean(automatic), tacticKey:details.tacticKey,
   };
   const pending = serialize(async () => {
     const isCurrent = () => viewedEncounter(game) === combat && encounterTurn(combat)?.key === request.turn &&
@@ -132,6 +138,10 @@ function combatOperation(id, kind, key, details = {}) {
     const combatant = context.combatant;
     if (!combatant?.actor) throw new Error("The attacking combatant is no longer available.");
     const previous = read(combat);
+    if (interrupt && (previous.reactionWindow?.id !== interrupt ||
+        previous.reactionWindow.pending?.operation !== request.id || previous.reactionWindow.pending.actor !== id)) {
+      throw new Error("The player’s reaction opportunity changed.");
+    }
     const isReaction = Boolean(request.reactionItem);
     const count = isReaction ? 0 : previous.entries[id]?.attacks ?? 0;
     if (kind === "strike" && !measuredScene(canvas.scene)) {
@@ -307,6 +317,158 @@ function npcEligible(combatant, enrolled) {
     CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
 }
 
+function reactionUsers(member) {
+  const bound = game.settings.get(MODULE,"playerActorId");
+  return Array.from(game.users).filter(user=>{
+    const assigned = user.character?.id === member.actor.id;
+    if (user.isGM) return user.isActiveGM && (assigned || bound === member.actor.id || bound === member.actorId);
+    return (assigned || member.actor.type === "character") && member.actor.testUserPermission(user,"OWNER");
+  });
+}
+
+function availableReactions(state,option) {
+  const {combat,context,ledger}=state;
+  const offers=[];
+  let manual=false;
+  for (const {member,atStart} of reactiveThreats(combat,context,ledger,canvas,option)) {
+    const controllers=reactionUsers(member);
+    const users=controllers.filter(user=>user.active && user.getFlag(MODULE,"pauseForReaction") === true).map(user=>user.id);
+    if (!controllers.length) { manual=true; continue; }
+    if (!users.length) continue;
+    if (!atStart || context.combatant.hidden || context.token.hidden) { manual=true; continue; }
+    const strikes=preparedStrikes(member.actor).filter(strike=>{
+      if (strike.item.isRanged) return false;
+      try {
+        prepareStrike({combat,combatant:member,target:context.token,key:strike.key,count:0,scene:canvas.scene});
+        return true;
+      } catch {
+        return false;
+      }
+    }).map(strike=>({key:strike.key,label:strike.action.label}));
+    if (strikes.length) offers.push({actor:member.id,users,strikes});
+    else manual=true;
+  }
+  return {offers,manual};
+}
+
+async function refreshCreature(actor) {
+  try {
+    const result=await prepareCreatureTactics(actor,{refresh:true});
+    status=result?.origin === "inferred" ? "Creature profile prepared. Its preferences are interpretations of the cited lore." :
+      result?.reason ?? "Using the deterministic creature profile.";
+    render();
+  } catch (error) {
+    notify(error);
+  }
+}
+
+async function submitReaction(combat,window,key) {
+  if (reactionSending) return;
+  reactionSending=true;
+  try {
+    await game.user.setFlag(MODULE,"reactionAnswer",{combat:combat.id,window:window.id,key,nonce:foundry.utils.randomID()});
+    // A GM client is both the UI and executor. The document hook is the
+    // normal transport for a separate, authenticated player client.
+    if (writer()) await handleReactionAnswer(game.user);
+  } catch (error) {
+    notify(error);
+  } finally {
+    reactionSending=false;
+    render();
+  }
+}
+
+async function handleReactionAnswer(user) {
+  if (!writer()) return;
+  if (queued) await mechanics;
+  if (tacticalBusy) return;
+  const answer=user.getFlag(MODULE,"reactionAnswer");
+  const combat=viewedEncounter(game);
+  const ledger=read(combat);
+  const window=ledger?.reactionWindow;
+  const next=remainingOffers(window)[0];
+  const turn=encounterTurn(combat);
+  const member=next && combat.combatants.get(next.actor);
+  if (!answer || !member?.actor || answer.combat!==combat.id || answer.window!==window?.id ||
+      window.status!=="open" || window.sequence!==ledger.sequence || window.actor!==turn?.id ||
+      !next.users.includes(user.id) || !reactionUsers(member).some(controller=>controller.id===user.id) ||
+      user.getFlag(MODULE,"pauseForReaction")!==true) return;
+  const key=answer.key;
+  if (key!=="pass" && !next.strikes.some(strike=>strike.key===key)) return;
+  tacticalBusy=true;
+  try {
+    const state=tacticalContext();
+    if (!state || state.combat !== combat) return;
+    if (key !== "pass") {
+      const current=chooseTactic(state);
+      if (!reactionStillMatches(window,ledger.sequence,current,state.context,ledger.entries[turn.id])) {
+        await command("reaction-window-dismiss",turn.id,{window:window.id});
+        return;
+      }
+    }
+    const item=key==="pass" ? null : reactiveStrike(member);
+    if (key!=="pass") {
+      if (!item || !ledger.entries[member.id]?.reaction || !mayAct(ledger.entries[member.id],actorConditions(member.actor))) {
+        throw new Error("This character cannot use Reactive Strike now. Pass or ask the GM.");
+      }
+      prepareStrike({combat,combatant:member,target:combat.combatant.token,key,count:0,scene:canvas.scene});
+    }
+    const requestId=foundry.utils.randomID();
+    await command("reaction-window-answer",member.id,{operation:requestId,window:window.id,user:user.id,key});
+    if (item && read(combat)?.reactionWindow?.pending?.operation===requestId) {
+      await combatOperation(member.id,"strike",key,{window:window.id,id:requestId,
+        reactionItem:item.id,event:window.id,target:combat.combatant.token});
+    }
+  } catch (error) {
+    notify(error);
+  } finally {
+    tacticalBusy=false;
+    render();
+    scheduleTactics();
+  }
+}
+
+function playerReactionControls(combat,ledger) {
+  const related=Array.from(combat.combatants).filter(member=>member.actor &&
+    reactionUsers(member).some(user=>user.id===game.user.id));
+  const enabled=game.user.getFlag(MODULE,"pauseForReaction")===true;
+  if (related.length || writer()) {
+    const line=row();
+    button(line,"Pause for Reaction · " + (enabled ? "On" : "Off"),
+      ()=>game.user.setFlag(MODULE,"pauseForReaction",!enabled).catch(notify));
+    if (related.length) node("span",related.map(member=>member.name +
+      (ledger.entries[member.id]?.reaction && mayAct(ledger.entries[member.id],actorConditions(member.actor))
+        ? " · reaction available" : " · reaction unavailable")).join(", "),line);
+  }
+  const manual = related.flatMap(member=>reactionItems(member.actor)
+    .filter(item=>!["reactive-strike","attack-of-opportunity"].includes(item.slug))
+    .map(item=>member.name + " · " + item.name));
+  if (manual.length) {
+    const details=node("details","",panel);
+    node("summary","Other owned reactions · GM adjudication",details);
+    for (const ability of manual) node("p",ability,details);
+  }
+  const window=ledger.reactionWindow;
+  if (!window || window.sequence!==ledger.sequence || window.status==="ready") return;
+  const offer=remainingOffers(window)[0];
+  if (!offer) return;
+  const line=row();
+  if (window.status==="open" && offer.users.includes(game.user.id) && enabled) {
+    node("span","Reactive Strike before the NPC’s " + window.action + ".",line);
+    const strike=select(line,"Reactive Strike weapon",offer.strikes.map(entry=>[entry.key,entry.label]));
+    button(line,"Use Reactive Strike",()=>submitReaction(combat,window,strike.value),!reactionSending);
+    button(line,"Pass reaction",()=>submitReaction(combat,window,"pass"),!reactionSending);
+  }
+  if (writer()) {
+    node("span",window.status==="resolving" ? "Resolving player reaction. Review any interruption." :
+      "Waiting for " + (combat.combatants.get(offer.actor)?.name ?? "the player") + " to react or pass.",line);
+    button(line,"Take over reaction",async ()=>{
+      await stopTactics(null,window.actor);
+      await command("reaction-window-dismiss",window.actor,{window:window.id});
+    },!tacticalBusy && !queued && ledger.operation?.status!=="pending");
+  }
+}
+
 function tacticalContext() {
   const combat = viewedEncounter(game);
   const ledger = read(combat);
@@ -315,7 +477,7 @@ function tacticalContext() {
   const combatant = turn && combat.combatants.get(turn.id);
   if (!writer() || tacticalHold || game.paused || !measuredScene(canvas.scene) || !canvas.ready ||
       !turn || ledger?.turn?.key !== turn.key || turn.round < ledger.newestRound ||
-      !ledger.tactics || ledger.tactics.mode === "manual" || ledger.tactics.paused ||
+      !ledger.tactics || ledger.tactics.mode === "manual" || ledger.tactics.paused || ledger.intervention?.current ||
       combatant?.token?.parent !== canvas.scene || !npcEligible(combatant,profile)) return null;
   return {combat, ledger, turn, profile, context:getContext(combat,turn.id)};
 }
@@ -340,6 +502,7 @@ function describeOption(option) {
   if (option.kind === "strike") return option.label + " against " + option.target.name;
   if (option.kind === "reload") return "Reload " + option.label;
   if (option.kind === "end") return "End turn";
+  if (option.kind === "review") return "Reconcile the interrupted NPC activity";
   return (option.kind === "step" ? "Step" : "Stride") + " · " + option.distance + " ft";
 }
 
@@ -350,7 +513,10 @@ function chooseTactic(state) {
 }
 
 function availableTactics({combat,context,ledger,profile}) {
-  return tacticalOptions(combat,context,ledger,canvas,profile);
+  const preference = profile === "native" ? creatureProfileOverride(context.combatant.actor) ?? profile : profile;
+  const skipped = ledger.intervention?.skipped ?? [];
+  if (skipped.includes("*")) return [];
+  return tacticalOptions(combat,context,ledger,canvas,preference).filter(option=>!skipped.includes(option.id));
 }
 
 async function stopTactics(message, id) {
@@ -360,28 +526,96 @@ async function stopTactics(message, id) {
   if (message) notify(message);
 }
 
+async function askGMIntervention(state,category,option,reason,error) {
+  const {combat,turn} = state;
+  if (viewedEncounter(game)!==combat || encounterTurn(combat)?.key!==turn.key) return;
+  tacticalOffer=null;
+  if (error) console.warn("Circe NPC automation",error);
+  status="";
+  await command("intervention-open",turn.id,{category,key:option?.id ?? "*",
+    intent:option ? describeOption(option) : "Continue the NPC’s current action",reason});
+}
+
+function showCombatIntervention(combat,ledger) {
+  const ticket=ledger.intervention?.current;
+  if (!ticket || !writer()) return;
+  const waiting=ledger.operation?.status==="pending" || queued || tacticalBusy;
+  const resumeBlocked = ticket.key === "manual-movement" && Boolean(ledger.entries[ledger.turn.id]?.movement);
+  renderIntervention(panel,ticket,(kind,id)=>{
+    void command(kind,ledger.turn.id,{ticket:id});
+  },{waiting,resumeBlocked});
+  if (ledger.operation?.status==="pending") {
+    node("p","Check the native chat, position, HP or inventory. Acknowledge the interrupted operation below before continuing.",panel);
+  }
+}
+
 async function considerTactics() {
   const state = tacticalContext();
   if (!state || tacticalBusy || queued || pendingMoves.size) return;
   try {
     const {turn, ledger, context} = state;
     if (ledger.operation?.status === "pending" || ledger.entries[turn.id]?.movement?.tactical) {
-      await stopTactics("Review the interrupted NPC action before resuming automation.",turn.id);
+
+      const key=ledger.operation?.status==="pending" ? ledger.operation.tacticKey : ledger.entries[turn.id].movement.tacticKey;
+      await askGMIntervention(state,"unverified",key ? {id:key,kind:"review"} : null,
+        "Foundry may already have applied this action. Check its recorded result before continuing.");
       return;
     }
     if (ledger.entries[turn.id]?.movement) {
-      await stopTactics("The NPC has a manual movement activity open. Finish it before resuming automation.",turn.id);
+      await askGMIntervention(state,"temporary",{id:"manual-movement",kind:"review"},
+        "Finish or end the manually opened movement activity before resuming.");
       return;
     }
     const option = chooseTactic(state);
     if (context.token.object?.isAnimating) return scheduleTactics();
-    const reaction = mayTriggerReactiveStrike(state.combat,context,ledger,canvas,option);
-    if (ledger.tactics.mode === "confirm" || reaction) {
-      tacticalOffer = {stamp:tacticalStamp(state), option, reaction};
+    const window = ledger.reactionWindow;
+    const fingerprint = reactionFingerprint(option,context,ledger.entries[turn.id]);
+    if (window?.sequence === ledger.sequence) {
+      if (window.status === "resolving" && !tacticalBusy) {
+        const operation = ledger.operation;
+        if (operation?.id === window.pending.operation && operation.status === "complete") {
+          await command("reaction-window-result",window.pending.actor,{window:window.id});
+        }
+        else await askGMIntervention(state,"unverified",{id:window.tacticKey ?? "*",kind:"review"},
+          "Check the player’s native reaction and resolve the held NPC activity manually.");
+        return render();
+      }
+      if (window.status === "open") {
+        tacticalOffer = null;
+        if (!reactionStillMatches(window,ledger.sequence,option,context,ledger.entries[turn.id])) {
+          await command("reaction-window-dismiss",turn.id,{window:window.id});
+          return;
+        }
+        const offer = remainingOffers(window)[0];
+        if (offer && !offer.users.some(id=>{
+          const user=game.users.get(id);
+          return user?.active && user.getFlag(MODULE,"pauseForReaction")===true;
+        })) {
+          await command("reaction-window-answer",offer.actor,{window:window.id,user:offer.users[0],key:"pass"});
+        }
+        return render();
+      }
+      if (window.disrupted) {
+        await command("activity",turn.id,{cost:window.cost,disruptedWindow:window.id});
+        notify("The critical Reactive Strike disrupted the NPC’s reload.");
+        return;
+      }
+      if (window.fingerprint !== fingerprint) {
+        await command("reaction-window-dismiss",turn.id,{window:window.id});
+        return;
+      }
+    }
+    const {offers,manual} = availableReactions(state,option);
+    if (!window && offers.length) {
+      await command("reaction-window-open",turn.id,{fingerprint,offers,action:option.kind,cost:option.cost,tacticKey:option.id});
+      return;
+    }
+    if (ledger.tactics.mode === "confirm" || manual) {
+      tacticalOffer = {stamp:tacticalStamp(state),option,reaction:manual};
       render();
     } else await executeTactic(state,option);
   } catch (error) {
-    await stopTactics(error.message,state.turn.id);
+    await askGMIntervention(state,"temporary",null,"Check the encounter and resume from its current state.",error);
   }
 }
 
@@ -427,15 +661,17 @@ async function executeTactic(state, option, approved = false) {
     const now = tacticalContext();
     return now && tacticalStamp(now) === tacticalStamp(state);
   };
+  let nativeAttempt = false;
   try {
     if (!isCurrent()) return;
-    if (!approved && mayTriggerReactiveStrike(combat,context,read(combat),canvas,option)) return;
+    if (!approved && availableReactions(state,option).manual) return;
     if (option.kind === "end") {
       await finishTacticalTurn(state);
     } else if (option.kind === "strike" || option.kind === "reload") {
       const before = read(combat).operation?.id;
-      await combatOperation(turn.id,option.kind,option.key,{tactical:true,target:option.target,ammo:option.ammo});
+      await combatOperation(turn.id,option.kind,option.key,{tactical:true,target:option.target,ammo:option.ammo,tacticKey:option.id});
       const operation = read(combat)?.operation;
+      nativeAttempt = operation?.id !== before && operation?.status !== "cancelled";
       if (isCurrent() && (operation?.id === before || operation?.status !== "complete")) {
         throw new Error("NPC operation needs GM review. Automation is paused.");
       }
@@ -447,13 +683,14 @@ async function executeTactic(state, option, approved = false) {
       }
       const last = option.path.at(-1);
       const visits = read(combat).entries[turn.id].tacticalLog?.length ?? 0;
-      await command(option.kind,turn.id,{id:requestId,tactical:true});
+      await command(option.kind,turn.id,{id:requestId,tactical:true,tacticKey:option.id});
       if (!isCurrent() || read(combat).entries[turn.id].movement?.id !== requestId) {
         if (read(combat)?.entries[turn.id]?.movement?.id === requestId && encounterTurn(combat)?.key === turn.key) {
           await command("end-movement",turn.id);
         }
         return;
       }
+      nativeAttempt = true;
       const moved = await token.move(option.path,{method:"dragging",animate:false});
       await mechanics;
       const result = token.toObject();
@@ -463,7 +700,9 @@ async function executeTactic(state, option, approved = false) {
       }
     }
   } catch (error) {
-    await stopTactics(error.message,viewedEncounter(game)===combat ? turn.id : null);
+    await askGMIntervention(state,nativeAttempt ? "unverified" : "temporary",option,nativeAttempt ?
+      "Check which effects Foundry applied. Continuing will skip this operation rather than replay it." :
+      "Check the target, position or equipment, then resume to plan from the current state.",error);
   } finally {
     tacticalBusy = false;
     render();
@@ -477,7 +716,11 @@ function confirmTactic() {
   if (!offer || !state || tacticalStamp(state)!==offer.stamp ||
       (state.ledger.tactics.mode!=="confirm" && !offer.reaction)) return;
   const current = chooseTactic(state);
-  const reaction = mayTriggerReactiveStrike(state.combat,state.context,state.ledger,canvas,current);
+  const {offers,manual:reaction} = availableReactions(state,current);
+  if (offers.length && state.ledger.reactionWindow?.status !== "ready") {
+    scheduleTactics();
+    return;
+  }
   if (current.id !== offer.option.id || reaction !== offer.reaction ||
       JSON.stringify(current.path) !== JSON.stringify(offer.option.path)) {
     tacticalOffer = {stamp:tacticalStamp(state),option:current,reaction};
@@ -507,7 +750,19 @@ function tacticalControls(ledger, id, context) {
   if (npcEligible(context.combatant,true)) {
     const profile = select(line,"NPC tactical profile",[["","Manual control"],...tacticalProfiles.map(value=>[value,
       value==="native" ? "Use NPC intelligence" : value[0].toUpperCase()+value.slice(1)])],config?.profiles[id]);
-    profile.addEventListener("change",()=>{ void command("tactics",id,{profile:profile.value}); });
+    profile.addEventListener("change",()=>{
+      void command("tactics",id,{profile:profile.value});
+      if (profile.value === "native") void prepareCreatureTactics(context.combatant.actor).then(render).catch(()=>{});
+    });
+    const cached = cachedCreatureTactics(context.combatant.actor);
+    node("p",cached ? "Inferred from " + cached.sources.map(source=>source.reference).join(", ") :
+      "Using the deterministic creature profile.",panel);
+    button(line,"Prepare creature profile",()=>refreshCreature(context.combatant.actor));
+    if (profile.value) button(line,"Remember individual profile",()=>{
+      creatureProfileOverride(context.combatant.actor,profile.value);
+      status="Individual NPC preference saved for this GM client.";
+      render();
+    });
   }
   if (tacticalOffer && (config?.mode === "confirm" || tacticalOffer.reaction) && !held) {
     const proposal = row();
@@ -709,10 +964,12 @@ function render() {
     node("p", `${kind === "stride" ? "Stride" : "Step"} \u00b7 ${Math.max(0, limit - used)} ft of movement budget left`, panel);
   }
   if (status) node("p", status, panel);
+  playerReactionControls(combat,ledger);
   if (!writer()) {
     node("p", "Ask the active GM to spend actions and move combat tokens. End your turn in Foundry's tracker.", panel);
     return;
   }
+  showCombatIntervention(combat,ledger);
   tacticalControls(ledger,id,context);
   const actions = row();
   for (const [cost, label] of [[0, "Free"], [1, "1 action"], [2, "2 actions"], [3, "3 actions"]]) {
@@ -779,6 +1036,18 @@ function render() {
 Hooks.on("getSceneControlButtons", controls => {
   const tools = controls.tokens?.tools;
   if (!tools || game.system.id !== "pf2e") return;
+  tools.circePlayerReaction = {
+    name:"circePlayerReaction",title:"Pause for Reaction",icon:"fa-solid fa-hand",order:98,button:true,
+    onChange:()=>game.user.setFlag(MODULE,"pauseForReaction",game.user.getFlag(MODULE,"pauseForReaction")!==true)
+      .then(()=>ui.notifications.info("Pause for Reaction " + (game.user.getFlag(MODULE,"pauseForReaction") ? "on" : "off")))
+      .catch(notify),
+  };
+  if (game.user.isActiveGM) tools.circePrepareCreature = {
+    name:"circePrepareCreature", title:"Prepare selected creature profiles",icon:"fa-solid fa-book-open",order:97,button:true,
+    onChange:async ()=>{
+      for (const token of canvas.tokens.controlled) if (token.actor?.type==="npc") await refreshCreature(token.actor);
+    },
+  };
   tools.circeCombatActions = {
     name: "circeCombatActions", title: "Circe Combat Actions", icon: "fa-solid fa-hourglass-half",
     order: 99, button: true, onChange: () => {
@@ -841,7 +1110,13 @@ for (const hook of ["createItem", "updateItem", "deleteItem"]) {
   });
 }
 Hooks.on("updateActor", actorUpdated);
-Hooks.on("updateUser", refreshEncounter);
+Hooks.on("updateUser", (user,changes,_options,userId)=>{
+  const path="flags." + MODULE + ".reactionAnswer";
+  if (writer() && user.id===userId && (foundry.utils.hasProperty(changes,path) || Object.hasOwn(changes,path))) {
+    void handleReactionAnswer(user);
+  }
+  refreshEncounter();
+});
 Hooks.on("pauseGame", () => { render(); scheduleTactics(); });
 Hooks.once("ready", refreshEncounter);
 

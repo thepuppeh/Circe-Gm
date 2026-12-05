@@ -27,9 +27,22 @@ export function behavior(profile, intelligence) {
   return "balanced";
 }
 
-export function rankOptions(options, profile, {hp, frightened, actions}) {
-  const retreat = profile !== "bold" && profile !== "instinctive" &&
-    (hp <= (profile === "cautious" ? .55 : .25) || frightened >= 2);
+export function moraleState(profile, {hp, frightened, casualties, wounded, allies, foes, leader, fearless}) {
+  if (fearless) return {resolve:1, retreat:false};
+  const resolve = Math.max(0,Math.min(1,
+    .40 + (profile?.morale ?? 2) * .10 + leader * .07 -
+    casualties * (.14 + (profile?.coordination ?? 2) * .035) -
+    wounded * .08 - Math.max(0,foes-allies-1) * .07 -
+    (1-hp) * (.13 + (profile?.self_preservation ?? 2) * .055) -
+    Math.min(3,frightened) * .11));
+  const tolerance = {rare:.14,when_pressured:.36,early:.53}[profile?.retreat] ?? .33;
+  return {resolve,retreat:resolve < tolerance};
+}
+
+export function rankOptions(options, profile, {hp, frightened, actions, lore, morale, fearless}) {
+  const cautious = profile !== "bold" && profile !== "instinctive";
+  const retreat = !fearless && (morale?.retreat || (cautious &&
+    (hp <= (profile === "cautious" ? .55 : .25) || frightened >= 2)));
   const scored = [];
   for (const option of options) {
     const {kind, progress = 0, safety = 0, distance = 0, modifier = 0, allyPressure = 0, entersReach, ranged,
@@ -42,6 +55,15 @@ export function rankOptions(options, profile, {hp, frightened, actions}) {
         score += (option.vulnerable ? 8 : 0) - distance * .25 - Math.min(allyPressure, 3) * 3;
       }
       if (profile === "instinctive") score -= distance * .4;
+      if (lore) {
+        score += (lore.aggression-2) * 2;
+        if (lore.distance === "far" && ranged) score += 4;
+        if (lore.distance === "close" && !ranged) score += 4;
+        if (lore.target === "nearest") score -= distance * .2;
+        if (lore.target === "vulnerable" && option.vulnerable) score += 8;
+        if (lore.target === "isolated") score -= Math.min(allyPressure,3) * 4;
+        if (lore.target === "shared") score += Math.min(allyPressure,3) * (1+lore.coordination);
+      }
       if (retreat) score -= 38;
     } else if (kind === "reload") {
       score = actions > cost ? 39 : 15;
