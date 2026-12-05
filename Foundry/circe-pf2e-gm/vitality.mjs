@@ -65,7 +65,7 @@ export function vitalityBusy(actor) {
   return Boolean(actor && locks.has(actor.uuid));
 }
 
-function operation(actor,key,intent,run,{allowOffer=false}={}) {
+export function vitalityOperation(actor,key,intent,run,{allowOffer=false}={}) {
   activeGM();
   if (locks.has(actor.uuid)) return Promise.reject(Error("Foundry is already resolving this creature's vitality."));
   const next=Promise.resolve().then(async()=>{
@@ -193,59 +193,78 @@ async function moveBeforeSource(combat,member,source) {
     throw Error("Verify the current combatant and the knocked-out creature’s initiative in the tracker.");
 }
 
-export async function nativeDamage(actor, params, options) {
+export function nativeDamage(actor, params, options) {
+  return vitalityOperation(actor,options.key,"Apply and record native PF2e damage",
+    state=>recordNativeDamage(actor,params,options,state));
+}
+
+export async function recordNativeDamage(actor,params,options,state) {
   const {key,combat,member,source,sourceId,critical=false,nonlethal=false,mode="manual",special=""}=options;
   const marker=`circe:vitality:${key}`;
-  return operation(actor,key,"Apply and record native PF2e damage",async state=>{
-    const before=vitality(actor);
-    if (before.dead) throw Error("The target is already dead in Foundry.");
-    const nativeUpdates=[];
-    const cards=[];
-    const updateHook=Hooks.on("preUpdateActor",(target,_updates,updateOptions,userId)=>{
-      if (target.uuid===actor.uuid && userId===game.user.id && Number.isFinite(updateOptions.damageTaken))
-        nativeUpdates.push(updateOptions.damageTaken);
-    });
-    const chatHook=Hooks.on("createChatMessage",message=>{
-      if (message.flags.pf2e?.context?.type==="damage-taken" &&
-          message.flags.pf2e.context.options?.includes(marker)) cards.push(message);
-    });
-    try {
-      await actor.applyDamage({...params,rollOptions:new Set([...(params.rollOptions ?? []),marker])});
-    } finally {
-      Hooks.off("preUpdateActor",updateHook);
-      Hooks.off("createChatMessage",chatHook);
-    }
-    const after=vitality(actor);
-    if (cards.length!==1 || nativeUpdates.length>1 ||
-        (!nativeUpdates.length && (before.hp!==after.hp || before.temp!==after.temp)))
-      throw Error("Foundry's damage card and actor update could not be matched. Verify the native result before proceeding.");
-    const amount=nativeUpdates[0] ?? 0;
-    const massive=actor.type==="character" && before.maxHP>0 && amount>=2*before.maxHP;
-    const hit=damageConsequence(before,after,{amount,critical,nonlethal,mode,
-      adjudicate:special || (massive ? "Check the massive damage exception against the confirmed native damage." : "")});
-    const result={amount,hpLost:before.hp-after.hp,tempLost:before.temp-after.temp,source:sourceId ?? key,
-      message:cards[0].id,critical,nonlethal};
-    if (hit?.review) {
-      await flagIntervention(actor,state,key,"Resolve the effects of the confirmed damage",hit.review,"unsupported");
-      return result;
-    }
-    if (hit) {
-      if (after.dead) {
-        await actor.toggleStatusEffect("dead",{active:false});
-        if (vitality(actor).dead) throw Error("Review Foundry's automatic death marker.");
-      }
-      if (member?.isDefeated && !options.wasDefeated) await member.update({defeated:false});
-      if (hit.dying && before.dying && before.hero>0 && actor.type==="character") {
-        state.offer={key,dying:hit.dying,prior:before.dying};
-      } else await applyDying(actor,member,hit);
-      if (hit.initiative && combat) {
-        try {await moveBeforeSource(combat,member,source);}
-        catch(error) {await flagIntervention(actor,state,key,"Place the knocked-out combatant",error.message,"ambiguous");}
-      }
-    }
-    const confirmed=vitality(actor);
-    return {...result,dying:confirmed.dying,unconscious:confirmed.unconscious,dead:confirmed.dead};
+  const before=vitality(actor);
+  if (before.dead) throw Error("The target is already dead in Foundry.");
+  const nativeUpdates=[];
+  const cards=[];
+  const updateHook=Hooks.on("preUpdateActor",(target,_updates,updateOptions,userId)=>{
+    if (target.uuid===actor.uuid && userId===game.user.id && Number.isFinite(updateOptions.damageTaken))
+      nativeUpdates.push(updateOptions.damageTaken);
   });
+  const chatHook=Hooks.on("createChatMessage",message=>{
+    if (message.flags.pf2e?.context?.type==="damage-taken" &&
+        message.flags.pf2e.context.options?.includes(marker)) cards.push(message);
+  });
+  try {
+    await actor.applyDamage({...params,rollOptions:new Set([...(params.rollOptions ?? []),marker])});
+  } finally {
+    Hooks.off("preUpdateActor",updateHook);
+    Hooks.off("createChatMessage",chatHook);
+  }
+  const after=vitality(actor);
+  if (cards.length!==1 || nativeUpdates.length>1 ||
+      (!nativeUpdates.length && (before.hp!==after.hp || before.temp!==after.temp)))
+    throw Error("Foundry's damage card and actor update could not be matched. Verify the native result before proceeding.");
+  const amount=nativeUpdates[0] ?? 0;
+  const massive=actor.type==="character" && before.maxHP>0 && amount>=2*before.maxHP;
+  const hit=damageConsequence(before,after,{amount,critical,nonlethal,mode,
+    adjudicate:special || (massive ? "Check the massive damage exception against the confirmed native damage." : "")});
+  const result={amount,hpLost:before.hp-after.hp,tempLost:before.temp-after.temp,source:sourceId ?? key,
+    message:cards[0].id,critical,nonlethal};
+  if (hit?.review) {
+    await flagIntervention(actor,state,key,"Resolve the effects of the confirmed damage",hit.review,"unsupported");
+    return result;
+  }
+  if (hit) {
+    if (after.dead) {
+      await actor.toggleStatusEffect("dead",{active:false});
+      if (vitality(actor).dead) throw Error("Review Foundry's automatic death marker.");
+    }
+    if (member?.isDefeated && !options.wasDefeated) await member.update({defeated:false});
+    if (hit.dying && before.dying && before.hero>0 && actor.type==="character") {
+      state.offer={key,dying:hit.dying,prior:before.dying};
+    } else await applyDying(actor,member,hit);
+    if (hit.initiative && combat) {
+      try {await moveBeforeSource(combat,member,source);}
+      catch(error) {await flagIntervention(actor,state,key,"Place the knocked-out combatant",error.message,"ambiguous");}
+    }
+  }
+  const confirmed=vitality(actor);
+  return {...result,dying:confirmed.dying,unconscious:confirmed.unconscious,dead:confirmed.dead};
+}
+
+export async function applyMedicineVitality(actor,member,state,{before,stabilize=false,increase=false,treat=false,key}) {
+  const after=vitality(actor);
+  if (stabilize && before.dying && after.dying===before.dying)
+    await applyDying(actor,member,{dying:0,stabilized:true});
+  if (increase && before.dying && after.dying===before.dying) {
+    if (after.hero>0 && actor.type==="character") state.offer={key,dying:after.dying+1,prior:after.dying};
+    else await applyDying(actor,member,{dying:after.dying+1});
+  }
+  if (before.hp===0 && after.hp>0) {
+    if (after.dying) await applyDying(actor,member,{dying:0,stabilized:true});
+    else await managedUnconscious(actor,false);
+    delete state.offer;
+  }
+  if (treat && vitality(actor).wounded) await changeCondition(actor,"wounded",0);
 }
 
 export function vitalityTurn(combat,member) {
@@ -258,7 +277,7 @@ export function rollDyingRecovery(combat,member,turn) {
   if (!turn || vitalityTurn(combat,member)!==turn || !vitality(actor).dying)
     throw Error("Recovery must be rolled at the start of this Dying combatant’s own turn.");
   const key=`recovery:${turn}`;
-  return operation(actor,key,"Roll the native PF2e Dying recovery check",async state=>{
+  return vitalityOperation(actor,key,"Roll the native PF2e Dying recovery check",async state=>{
     const prior=vitality(actor);
     if (prior.dead || prior.hp!==0 || !prior.dying) throw Error("The actor is no longer eligible for recovery.");
     const event=nativeRollEvent(false);
@@ -286,7 +305,7 @@ export function resolveHeroicRecovery(combat,member,spend,expected) {
   if (expected !== (offer?.key ?? turn) || (!offer &&
       (!turn || snapshot.receipts[`recovery:${turn}`] || !spend || !vitality(actor).dying)))
     throw Error("That Heroic Recovery opportunity is no longer current.");
-  return operation(actor,`decision:${expected}`,"Resolve the Heroic Recovery decision",async state=>{
+  return vitalityOperation(actor,`decision:${expected}`,"Resolve the Heroic Recovery decision",async state=>{
     const current=vitality(actor);
     if (current.dead || current.hp!==0 || (offer && current.dying!==offer.prior))
       throw Error("The creature’s conditions changed while waiting for the decision.");
@@ -303,7 +322,7 @@ export function resolveHeroicRecovery(combat,member,spend,expected) {
 
 export function confirmStabilization(member,expected) {
   const actor=member.actor;
-  return operation(actor,`stabilize:${expected}`,"Record GM-verified stabilization",async()=>{
+  return vitalityOperation(actor,`stabilize:${expected}`,"Record GM-verified stabilization",async()=>{
     const dying=activeCondition(actor,"dying");
     const state=vitality(actor);
     if (!dying || `${dying.id}:${dying._stats?.modifiedTime}`!==expected || state.dead || state.hp!==0)
@@ -328,7 +347,7 @@ export async function resolvePersistentDamage(combat,member,condition,card,round
     rollOptions:new Set(actor.getSelfRollOptions?.() ?? [])},
   {key,combat,member,source,sourceId:card.id,mode,wasDefeated:member.isDefeated});
   if (vitalityState(actor).offer || vitalityState(actor).intervention?.current || vitality(actor).dead) return result;
-  await operation(actor,`check:${key}`,"Roll the native PF2e persistent damage recovery check",async()=>{
+  await vitalityOperation(actor,`check:${key}`,"Roll the native PF2e persistent damage recovery check",async()=>{
     const item=actor.items.get(condition.id);
     if (!item || item.active===false) return;
     if (typeof item.rollRecovery!=="function") throw Error("This persistent condition does not expose a native recovery check.");
@@ -342,7 +361,7 @@ export function reconcileConsciousness(actor,previous,updateId) {
   const after=vitality(actor);
   const knockedOut=conditionDocuments(actor).some(item=>item.getFlag?.(MODULE,"knockout"));
   if (!(previous===0 && after.hp>0) || after.dead || (!after.dying && !knockedOut)) return null;
-  return operation(actor,`wake:${updateId}`,"Reconcile the confirmed return to positive HP",async state=>{
+  return vitalityOperation(actor,`wake:${updateId}`,"Reconcile the confirmed return to positive HP",async state=>{
     const current=vitality(actor);
     if (current.hp<=0 || current.dead) throw Error("The actor's HP changed during wake-up.");
     if (current.dying) await applyDying(actor,null,{dying:0,stabilized:true});

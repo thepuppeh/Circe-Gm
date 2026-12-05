@@ -1,10 +1,10 @@
-# Circe GM v10.1.0-dev.17
+# Circe GM v10.1.0-dev.18
 
-Getting knocked out now has its own flow in the combat panel. I can see temporary HP and persistent damage, roll recovery, or spend Hero Points to stabilize. Foundry still rolls and applies damage, including resistances, weaknesses, and immunities.
+I can finally patch someone up from Circe’s panels. Outside a fight there’s **Circe Medicine** for Treat Wounds. In combat, **Medicine & Healing** covers Battle Medicine, stabilization, bleeding, and using your own healing potions and elixirs.
 
-I tested all four recovery outcomes in Foundry and gave a significant NPC the same Dying rules as a player character. I also restarted Foundry while I had taken over a damage ruling. Resume kept my HP edit and left the already applied damage alone.
+I checked those flows in Foundry, including a badly failed Treat Wounds roll. Circe checks who’s in reach, whether they can be treated again, and how many actions it takes to draw and use a dose.
 
-I still handle special cases like death effects and massive damage at the table. Medicine and healing are next.
+I still handle unusual feats, treating several patients at once, and giving a consumable to someone else at the table.
 
 Grab the Windows ZIP if you’re setting up Circe. The standalone Control Panel is unsigned. The full-size roadmap and checksums are in the downloads.
 

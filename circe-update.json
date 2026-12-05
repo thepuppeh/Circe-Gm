@@ -48,6 +48,8 @@
       "conditions-ui.mjs",
       "vitality.mjs",
       "vitality-ui.mjs",
+      "medicine.mjs",
+      "medicine-ui.mjs",
       "creature-profiles.mjs",
       "currency.mjs",
       "encounter-resolution.mjs",

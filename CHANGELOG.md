@@ -2,6 +2,14 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.18
+
+- Bridge `10.1.0-dev.18`, Foundry module `9.15.0`.
+- Added **Circe Medicine** outside combat and **Medicine & Healing** in Combat Actions for PF2e Treat Wounds, Battle Medicine, First Aid and self-use of supported healing consumables.
+- Circe uses native Medicine rolls, Foundry’s world clock, and the same action budget used by Strikes. She checks the patient, tools, proficiency, item uses and temporary immunity before acting.
+- I verified Treat Wounds healing and critical-failure damage, Battle Medicine, stabilization, assisted bleed recovery, and combat use of a potion and an elixir in Foundry. A held consumable costs one action. Drawing one from accessible storage and using it costs two.
+- The GM handles special feat exceptions, multi-target treatment, and administering a consumable to another character. Circe keeps completed action and HP records when a result needs review.
+
 ## v10.1.0-dev.17
 
 - Bridge `10.1.0-dev.17`, Foundry module `9.14.0`.

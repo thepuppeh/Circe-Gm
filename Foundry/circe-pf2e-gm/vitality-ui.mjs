@@ -2,6 +2,7 @@
 import {activeCondition} from "./conditions.mjs";
 import {ACTION_FLAG} from "./combat-actions.mjs";
 import {renderIntervention} from "./gm-intervention.mjs";
+import {acknowledgeHealingConsumable} from "./medicine.mjs";
 import {
   confirmStabilization, decideVitalityIntervention, interruptedVitality, knockoutMode, nativeDamage, persistentKey,
   reconcileConsciousness, recoverInterruptedVitality, resolveHeroicRecovery, resolvePersistentDamage,
@@ -118,7 +119,11 @@ export function renderVitality(parent,combat,member) {
   const writer=game.user.isActiveGM;
   const waiting=vitalityBusy(actor);
   if (writer && state.intervention?.current)
-    renderIntervention(parent,state.intervention.current,(kind,id)=>decideVitalityIntervention(actor,kind,id),{waiting});
+    renderIntervention(parent,state.intervention.current,async (kind,id)=>{
+      if (kind==="intervention-resume" && state.intervention.current.id===id)
+        await acknowledgeHealingConsumable(actor,state.intervention.current);
+      await decideVitalityIntervention(actor,kind,id);
+    },{waiting});
   if (waiting || state.intervention?.current || interruptedVitality(state) || hp.dead) return;
   const turn=vitalityTurn(combat,member);
   if (state.offer) {
@@ -159,6 +164,7 @@ Hooks.on("updateActor",(actor,_changes,options,user)=>{
   if (!game.user.isActiveGM || user!==game.user.id || options.damageUndo) return;
   const before=previousHP.get(actor);
   previousHP.delete(actor);
+  if (vitalityBusy(actor)) return;
   const updated=actor._stats?.modifiedTime ?? foundry.utils.randomID();
   reconcileConsciousness(actor,before,updated)?.catch(error=>ui.notifications.warn(error.message));
 });

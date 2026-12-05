@@ -246,7 +246,8 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
 }
 
 export function reactiveThreats(combat, context, ledger, canvas, option) {
-  if (!(option.kind === "stride" || option.kind === "stand" || option.kind === "reload" || (option.kind === "strike" && option.ranged))) return [];
+  if (!(["stride","stand","reload","medicine","healing-consumable"].includes(option.kind) ||
+      (option.kind === "strike" && option.ranged))) return [];
   const {token, combatant} = context;
   const threats=[];
   const resolution=resolutionState(combat);

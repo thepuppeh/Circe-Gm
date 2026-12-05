@@ -211,6 +211,22 @@ export function planInventory(actor, command, actors, encounterLoot) {
         equipmentPlan(actor, command.kind, command.fields);
 }
 
+export function planHealingConsumable(token,id) {
+    const actor=token?.actor;
+    const item=actor?.items.get(id);
+    if (!actor?.isOwner || !item?.isOfType("consumable") || item.category==="ammo" ||
+        item.system.damage?.kind!=="healing" || remainingUses(item)<1 || typeof item.consume!=="function") {
+        throw new Error("Choose an owned healing consumable with a remaining native use.");
+    }
+    if (actor.system.attributes.hp.value<=0 || actor.statuses?.has("dead") ||
+        ["unconscious","dying","paralyzed","petrified","restrained","grabbed","sickened","blinded","confused"]
+            .some(slug=>actor.hasCondition(slug))) throw new Error("The actor cannot safely activate this consumable.");
+    if (!["potion","elixir"].includes(item.category) || item.system.usage?.type!=="held")
+        throw new Error("Resolve this consumable’s activation requirements on its native sheet.");
+    const activation=prepareConsumable(actor,item);
+    return {kind:"use",source:actor,item,quantity:1,price:0,activation,token,cost:activation.draw ? 2 : 1};
+}
+
 export function inventorySnapshot(plan) {
     return [plan.source, plan.target].filter(Boolean).map(actor => ({
         coins:plan.price ? copper(actor) : null,
@@ -251,7 +267,7 @@ function watchHealingRoll(actor, item, scope, id) {
     };
 }
 
-export async function applyVerifiedHealing(actor, item, message, before) {
+export async function applyVerifiedHealing(actor, item, message, before, recipient) {
     const roll = message?.rolls[0];
     if (!roll || !Number.isSafeInteger(roll.total) || roll.total <= 0 || !roll.kinds?.has("healing") || roll.kinds.has("damage")) {
         throw new Error("No verified native healing roll was available.");
@@ -259,8 +275,11 @@ export async function applyVerifiedHealing(actor, item, message, before) {
     const hp = actor.system.attributes.hp;
     if (hp.value !== before.value || hp.max !== before.max) throw new Error("HP changed while the consumable was activating.");
     if (before.value < before.max) {
-        const token = actor.token ?? actor.getActiveTokens?.()[0]?.document ?? actor.prototypeToken;
-        await actor.applyDamage({damage:-roll.total,token,item,skipIWR:true,rollOptions:new Set(actor.getSelfRollOptions?.() ?? [])});
+        if (recipient && recipient.actor?.uuid!==actor.uuid) throw new Error("The recipient token changed.");
+        const token = recipient ?? actor.token ?? actor.getActiveTokens?.()[0]?.document ?? actor.prototypeToken;
+        const options=new Set(actor.getSelfRollOptions?.() ?? []);
+        if (recipient) options.add(`circe:vitality:consumable:${message.id}`);
+        await actor.applyDamage({damage:-roll.total,token,item,skipIWR:true,rollOptions:options});
     }
     const final = actor.system.attributes.hp;
     if (!Number.isSafeInteger(final.value) || final.max !== before.max || final.value < before.value || final.value > before.max) {
@@ -336,7 +355,7 @@ export async function executeInventory(actor, id, plan, before, flagScope) {
                 (previous.uses ?? max) - (after?.uses ?? max);
             if (spent !== quantity) throw new Error("Foundry did not verify consumption.");
             if (healingRoll) {
-                receipt.healing = await applyVerifiedHealing(source,item,await healingRoll.wait(),before[0].hp);
+                receipt.healing = await applyVerifiedHealing(source,item,await healingRoll.wait(),before[0].hp,plan.token);
                 if (remainingUses(source.items.get(item.id)) !== (previous.quantity - 1) * max + previous.uses - quantity) {
                     throw new Error("Inventory changed while healing was being applied.");
                 }

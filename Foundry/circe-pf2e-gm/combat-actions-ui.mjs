@@ -9,6 +9,9 @@ import {
 } from "./combat-actions.mjs";
 import { dealStrikeDamage, degrees, prepareStrike, preparedStrikes, reloadOptions, rollStrike, strikeVariant } from "./combat-strikes.mjs";
 import {applyStrikeVitality, encounterVitalityBlocked, renderVitality} from "./vitality-ui.mjs";
+import {checkTreatmentReady, executeHealingConsumable, executeMedicine, prepareMedicine} from "./medicine.mjs";
+import {showMedicine} from "./medicine-ui.mjs";
+import {planHealingConsumable} from "./inventory.mjs";
 
 import { hasTacticalTarget, reactiveThreats, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
 import { cachedCreatureTactics, creatureProfileOverride, prepareCreatureTactics } from "./creature-profiles.mjs";
@@ -170,7 +173,7 @@ function combatOperation(id, kind, key, details = {}) {
       }
       return prepareStrike({ combat, combatant, target, key, count, scene: canvas.scene });
     };
-    let strike, reload, supply;
+    let strike, reload, supply, care;
     if (kind === "strike") {
       if (!target || !targetMatches()) throw new Error("Target exactly one token in Foundry.");
       strike = plan();
@@ -189,6 +192,16 @@ function combatOperation(id, kind, key, details = {}) {
         throw new Error("Open the native actor sheet to resolve the source of Prone.");
       }
       request.label = "Stand";
+    } else if (kind==="medicine" || kind==="healing-consumable") {
+      checkTreatmentReady(combatant.actor);
+      if (reactiveThreats(combat,context,previous,canvas,{kind}).length)
+        throw Error("Resolve any Reactive Strike and the interrupted treatment in native Foundry, then record the action here.");
+      care=kind==="medicine" ? prepareMedicine({...details.care,healer:combatant.token,combat}) :
+        planHealingConsumable(combatant.token,details.care.item);
+      request.cost=care.action?.cost ?? care.cost;
+      request.label=care.action?.name ?? care.item.name;
+      request.target=care.patient?.uuid ?? combatant.token.uuid;
+      request.targetName=care.patient?.name ?? combatant.name;
     } else {
       const prepared = preparedStrikes(combatant.actor).find(candidate => candidate.key === key);
       reload = reloadOptions(prepared, combatant.actor);
@@ -217,6 +230,15 @@ function combatOperation(id, kind, key, details = {}) {
         await game.pf2e.actions.get("stand").use({actors:[combatant.actor]});
         if (conditionActive(combatant.actor,"prone")) throw new Error("Foundry did not clear Prone. Review its source.");
         await finish("complete",{summary:"Stood up"});
+      } else if (kind==="medicine") {
+        const healerAnchor=tokenAnchor(care.healer), patientAnchor=tokenAnchor(care.patient);
+        const valid=()=>isCurrent() && tokenAnchor(care.healer)===healerAnchor && tokenAnchor(care.patient)===patientAnchor &&
+          care.patient.parent.tokens.get(care.patient.id)===care.patient;
+        issued=true;
+        await finish("complete",await executeMedicine(care,request.id,valid));
+      } else if (kind==="healing-consumable") {
+        issued=true;
+        await finish("complete",await executeHealingConsumable(care,request.id));
       } else if (kind === "reload") {
         const fresh = reloadOptions(preparedStrikes(combatant.actor).find(candidate => candidate.key === key), combatant.actor);
         const ammo = fresh?.choices.find(item => item.id === supply.id);
@@ -292,13 +314,16 @@ function strikeControls(combat, ledger, context, id, editable, active, canAct) {
   const penalty = activityRestriction(context.conditions,"strike");
   if (penalty) node("p",penalty,panel);
   if (operation) {
-    const result = degrees[operation.degree];
+    const degree = degrees[operation.degree];
+    const result=degree && (operation.kind==="strike" ? `${degree} · ${operation.total} vs AC ${operation.dc}` : degree);
     const damage = Number.isFinite(operation.rolled)
       ? ` · ${operation.rolled} damage rolled · ${operation.hpLost} HP lost${operation.tempLost ? ` · ${operation.tempLost} temporary HP lost` : ""}` : "";
-    node("p", [operation.label, operation.targetName, result && `${result} · ${operation.total} vs AC ${operation.dc}${damage}`,
+    const {before,after}=operation.healing ?? operation;
+    const recovered=Number.isFinite(before) && Number.isFinite(after) ? `${before} → ${after} HP` : "";
+    node("p", [operation.label, operation.targetName, result && `${result}${damage}`,recovered,
       operation.summary].filter(Boolean).join(" · "), panel);
     if (operation.status === "pending" && !queued) {
-      node("p", "An interrupted Strike or reload may already have taken effect. Review Foundry before continuing.", panel);
+      node("p", "An interrupted action may already have taken effect. Review Foundry before continuing.", panel);
       button(panel, "Acknowledge interrupted operation", () => acknowledgeInterrupted(combat), editable);
     }
   }
@@ -1007,6 +1032,8 @@ function render() {
   renderVitality(panel,combat,context.combatant);
   const active = editable && id === turn.id && entry?.round === turn.round && turn.round >= ledger.newestRound;
   const canAct = active && mayAct(entry, context.conditions);
+  if (writer()) button(panel,"Medicine & Healing",()=>showMedicine(context.token,
+    (kind,care)=>combatOperation(id,kind,null,{care})),canAct);
   const reaction = entry?.reaction ? (mayAct(entry, context.conditions) && !activityRestriction(context.conditions,"reaction") ? "available" : "blocked by condition") : "unavailable";
   node("p", `Round ${turn.round} \u00b7 ${turn.id === id ? "Current turn" : "Off turn"} \u00b7 Reaction ${reaction}`, panel);
   node("p", entry ? `Actions ${remaining(entry)} left of ${entry.budget} \u00b7 ${entry.spent} spent \u00b7 ${entry.lost} lost \u00b7 ${entry.expired} expired` :
@@ -1110,6 +1137,14 @@ Hooks.on("getSceneControlButtons", controls => {
     name:"circePrepareCreature", title:"Prepare selected creature profiles",icon:"fa-solid fa-book-open",order:97,button:true,
     onChange:async ()=>{
       for (const token of canvas.tokens.controlled) if (token.actor?.type==="npc") await refreshCreature(token.actor);
+    },
+  };
+  if (game.user.isActiveGM) tools.circeMedicine = {
+    name:"circeMedicine",title:"Circe Medicine",icon:"fa-solid fa-kit-medical",order:96,button:true,
+    onChange:()=>{
+      if (viewedEncounter(game)?.started) return notify("Open Medicine & Healing in Circe Combat Actions during an encounter.");
+      if (canvas.tokens.controlled.length!==1) return notify("Select exactly one healer token.");
+      showMedicine(canvas.tokens.controlled[0].document);
     },
   };
   tools.circeEncounterResolution = {
