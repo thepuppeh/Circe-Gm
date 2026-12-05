@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.22
+
+- Bridge `10.1.0-dev.22`, Foundry module `9.19.0`.
+- Added a Campaign Clock with the installed PF2e calendar or a custom calendar. Foundry's world time drives both displays, native combat rounds and timed effects.
+- The GM can approve time for waiting, travel, exploration, rest and downtime, or adjust the native clock. Ordinary chat, OOC requests and inventory queries do not spend time.
+- Scheduled events can stop an advance at the first blocker. Resolve, resume or skip from the GM panel. Turn timestamps and public deadlines are recorded in campaign memory.
+- I checked Absalom Reckoning, a custom year rollover, a timed effect, a six-second combat round, a one-minute wait, and a ten-minute Treat Wounds advance in Foundry. An interrupted trip kept its remaining time, and neither a replay nor a rewind reopened the completed event. A restart preserved the clock and its records.
+- Rest records elapsed time only. Events crossed using Foundry’s own clock are marked due afterward. The native OOC test used a stubbed bridge response, and the optional duration estimate has yet to be tested with live Ollama.
+
 ## v10.1.0-dev.21
 
 - Bridge `10.1.0-dev.21`, Foundry module `9.18.0`.

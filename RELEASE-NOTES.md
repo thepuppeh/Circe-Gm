@@ -1,11 +1,11 @@
-# Circe GM v10.1.0-dev.21
+# Circe GM v10.1.0-dev.22
 
-I can hand a spellcaster’s turn over to Circe now. In Foundry I watched a wizard find room for a Fireball without hitting an ally, then move closer and switch to a cantrip after using the slot. Another caster spent her turn healing a wounded ally. A cautious caster backed off when the fight turned against him.
+I wanted time in a campaign to mean something. There’s now a Campaign Clock in Foundry where I can check the date, record a wait or a stretch of travel, and set a deadline. I can use Golarion’s Absalom Reckoning calendar from the installed PF2e system or bring my own.
 
-I also checked prepared, spontaneous, innate, and focus spells, plus Sustain and pausing for Reactive Strike. That wraps up the core Phase 4D milestones. I checked the earlier Medicine verification records before calling it done.
+I tested a six-second combat round and ten minutes of Treat Wounds against the same clock. A trip crossed into a new year, a timed effect expired, and a private deadline stopped the advance. I resolved it, carried on, and restarted Foundry. The clock kept the date and deadlines without repeating the event.
 
-I still take over for tricky spell effects, unusual targets, and the costs of a spell disrupted by a reaction. Automatic areas work on square five-foot grids at the caster’s elevation. I tested passing a reaction and restarting after a finished cast. A crash during a native write is still unverified.
+I still approve time advances and decide what happens when an event comes due. Rest records time only, and Foundry’s own clock controls flag crossed events afterward. The optional Ollama duration estimate still needs a live test.
 
 Grab the Windows ZIP to try it. The standalone Control Panel is unsigned. The full-size roadmap and checksums are in the downloads.
 
-[Windows setup](INSTALL.txt) · [Combat walkthrough](docs/COMBAT-SMOKE-TEST.md) · [Changelog](CHANGELOG.md)
+[Windows setup](INSTALL.txt) · [Combat and calendar walkthrough](docs/COMBAT-SMOKE-TEST.md) · [Changelog](CHANGELOG.md)

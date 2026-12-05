@@ -160,3 +160,26 @@ Enroll an NPC with a native spellcasting entry and start in **Confirm**. Check t
 Try a clustered group of opponents, move a friendly token into the area, then wound one of the caster's allies. Check that the caster avoids the unsafe area, considers available healing, and returns to a cantrip when limited options run out. An NPC can Sustain an already active spell when its verified area still benefits the NPC. Use the native spell card for unusual effects and target restrictions.
 
 Automatic areas currently use same-elevation tokens on square, five-foot grids. Review hidden or unusual targeting, custom spell consequences and unsupported linked effects with the GM. When a cast has an open review, check its native card and the actors before resuming.
+
+## Campaign clock
+
+Open **Circe Campaign Clock** in Token Controls. In **Calendar settings and GM time adjustment**, choose **Installed PF2e World Clock** to use the date theme in the installed PF2e system. For Golarion, select **Golarion (Absalom Reckoning)** in Foundry's native PF2e World Clock settings. Circe reuses its calendar data. Use **Set Foundry time** to choose a starting date before you play.
+
+A custom calendar uses a name, ordered months with day counts, and optionally a leap month. Supply the values from your setting's calendar. For instance, this test calendar has two months and adds one day to the second month every fourth year.
+
+```json
+{
+  "name": "Test calendar",
+  "months": [{"name": "Rain", "days": 28}, {"name": "Light", "days": 30}],
+  "leap": {"cycle": 4, "month": 2}
+}
+```
+
+Enter dates as `year-month-day HH:MM`, with month numbers starting at one. Setting a custom starting date labels the current Foundry time. Scheduled events keep their native ticks if you later change the date labels.
+
+- Use **Advance time** to record a wait or an activity that actually took place. **Suggest duration** fills a bounded estimate for the GM to review. Rest records time only. Resolve healing, daily preparation and any special rest rules on the native sheets.
+- Foundry already spends combat time, and native Circe Medicine advances Treat Wounds by ten minutes. The clock panel blocks additional advances while an encounter is active. Chat and inventory requests leave the clock alone.
+- Schedule an absolute date or a relative number of minutes. Only explicitly visible events show in the player view or go to the bridge. GM-only events live in a restricted Foundry journal. An interrupting deadline stops a panel advance at the first blocker. Use **Take Over**, **Resume** or **Skip**, then continue or discard the remaining time. Native clock changes outside the panel can mark crossed events due after the fact. Rewinding never reopens a completed event.
+- Verify that native effects expire when expected. Restart Foundry to check the current time, pending deadlines and recorded outcomes. For a clock advance of uncertain status, compare Foundry's time before using Resume. Circe keeps Foundry's actual time and does not retry the uncertain write.
+
+[Foundry v14 GameTime](https://foundryvtt.com/api/v14/classes/foundry.helpers.GameTime.html) · [Paizo's encounter rules](https://paizo.com/blog/modes-of-play-encounter) · [Paizo's exploration rules](https://paizo.com/blog/experience-the-world-in-exploration-mode)

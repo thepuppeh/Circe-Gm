@@ -38,3 +38,18 @@
 .circe-encounter-resolution input[type="number"] { width: 4rem; }
 
 .circe-condition-panel { left:auto; right:min(21rem, 10vw); width:min(440px, calc(100vw - 3rem)); }
+
+.circe-campaign-clock textarea {
+  display: block;
+  width: 100%;
+  min-height: 3.5rem;
+  resize: vertical;
+}
+
+.circe-campaign-clock details {
+  margin-block: .4rem;
+}
+
+.circe-campaign-clock [role="status"]:empty {
+  display: none;
+}

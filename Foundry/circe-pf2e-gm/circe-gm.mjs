@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {clockSnapshot,registerClock} from "./campaign-clock.mjs";
+import "./campaign-clock-ui.mjs";
 import { requestGMIntervention } from "./gm-intervention.mjs";
 import { bindEncounterResolution } from "./encounter-resolution-ui.mjs";
 import {executeInventory, inventoryReceipt, inventorySnapshot, parseInventoryCommand, planInventory} from "./inventory.mjs";
@@ -8,7 +10,7 @@ import {eligibleMerchandise} from "./merchant-stock.mjs";
 import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.18.0";
+const MODULE_VERSION = "9.19.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -40,6 +42,7 @@ const ARTWORK_SETTINGS = {
 };
 
 Hooks.once("init", () => {
+    registerClock();
     game.keybindings?.register(MODULE_ID,"merchantWindow",{
         name:"Open the current Circe shop", editable:[{key:"KeyM",modifiers:["Shift"]}],
         onDown:() => {
@@ -1410,6 +1413,7 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
             body: JSON.stringify({ ...snapshot, campaign, actor_uuid:actor?.uuid, skillChecks:actor?.type === "character",
                 inCombat: combatState.state === "active", combatState, combatCandidates, combatSuggestions,
                 gmControl:game.user.isGM === true && game.users.activeGM?.id === game.user.id,
+                campaignClock:action==="gm" ? clockSnapshot() : undefined,
                 chatInterpretation:game.settings.get(MODULE_ID,"chatInterpretation"), nativeRP,
                 merchandise:displayed,
                 clientVersion:MODULE_VERSION, action:continuation ? "action-plan-next" : action, text, history,
@@ -1582,7 +1586,7 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
             }
             const next = await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
                 body:JSON.stringify({...testerSnapshot(actor),campaign,actor_uuid:actor.uuid,action:"check-result",
-                    check_id:offered.check_id,result,cancelled:!result,trace_parent:traceParent}),
+                    check_id:offered.check_id,result,cancelled:!result,trace_parent:traceParent,campaignClock:clockSnapshot()}),
                 signal:AbortSignal.timeout(190000)});
             if (!next.ok) throw new Error("The bridge could not receive the Foundry check.");
             traceParent = next.headers?.get?.("X-Circe-Request");

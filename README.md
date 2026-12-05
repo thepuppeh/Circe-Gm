@@ -2,7 +2,7 @@
 
 Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the conversation around them.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.21/Circe-GM-v10.1.0-dev.21-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.22/Circe-GM-v10.1.0-dev.22-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
@@ -26,6 +26,8 @@ Circe is a little project I started because I wanted a proper local AI gamemaste
 
 **Cast spells.** I can choose a prepared spell, a heightened spell, or a cantrip from Circe’s panel. Foundry spends the slot or Focus Points and supplies the spell card. I can preview who’s in a spell’s area, roll native saves, and apply supported damage, healing, and effects from the same card. The combat panel also lets me Sustain supported ongoing spells.
 
+**Keep campaign time.** I can use Golarion’s calendar or set up my own, record time spent waiting or travelling, and set deadlines that can stop a long advance. Foundry keeps the clock in step with combat, Medicine, and timed effects. I decide which events the players can see.
+
 ## A look at Circe
 
 ![Circe Control Panel showing its services](docs/screenshots/control-panel.png)
@@ -46,11 +48,11 @@ The packaged Control Panel is for 64-bit Windows. You’ll need Python 3.10 or l
 
 ## What’s next?
 
-I’ve finished the core milestones in Phases 4C and 4D, from initiative and Medicine through NPC spellcasting. I still step in for unusual targets, tricky spell effects, and interrupted casts. Phase 4E is next. Longer term, I want to get back to the bit that started all this: a world with independent NPCs, settlements, factions, and economies.
+I’ve finished the core combat and spellcasting milestones and given the campaign a clock. I still handle tricky spell effects and decide what happens when a deadline comes due. Phase 4E.2 is next. Longer term, I want a world with independent NPCs, settlements, factions, and economies.
 
-![Dark pink roadmap showing Phases 4C and 4D complete and plans for the living world](docs/roadmap.png)
+![Dark pink roadmap showing Phases 4C and 4D and the campaign calendar milestone complete](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.21/Circe-Living-World-Roadmap-dev.21.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.22/Circe-Living-World-Roadmap-dev.22.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

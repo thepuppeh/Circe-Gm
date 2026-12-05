@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from campaign_clock import SCHEMA as CLOCK_SCHEMA, annotate_history, stamp_turn
 from campaign_scene import SceneStore, departure_intent, merge_actor, place_key, sentences, travel_destination
 from memory_backup import daily_snapshots, retention, startup_backups
 from scene_protocol import SPEECH, label_key, named_introduction, validate_scene
@@ -486,6 +487,7 @@ class CampaignMemory:
             """)
 
             db.executescript(EVIDENCE_SCHEMA)
+            db.executescript(CLOCK_SCHEMA)
 
         model = os.environ.get("CIRCE_EMBED_MODEL", "").strip()
         from pf2e_retries import CheckHistory
@@ -1093,6 +1095,8 @@ class CampaignMemory:
                 public["recent_events"] = confirmed
                 remaining -= size(confirmed) - 2
         if historical:
+            with self.connect() as db:
+                historical = annotate_history(db, campaign, historical)
             event_budget = remaining if not ranked else remaining * 3 // 5 if source == "history" else remaining * 2 // 5
             events = fit([event for event, _ in historical], max(2, event_budget + 2))
             public["recent_events"] += events
@@ -1304,9 +1308,10 @@ class CampaignMemory:
                 return "Recent campaign events:\n" + answer if answer else "No campaign events indexed yet."
         return None
 
-    def record(self, campaign, player, gm, extractor, *, scene_metadata=None, exchange=None):
+    def record(self, campaign, player, gm, extractor, *, scene_metadata=None, exchange=None, clock=None):
         with self.connect() as db:
             turn_id = self.store_turn(db, campaign, player, gm, scene_metadata=scene_metadata)
+            stamp_turn(db, turn_id, clock)
             if exchange is not None:
                 db.execute("INSERT INTO campaign_exchanges VALUES(?,?,?,?,?)", (turn_id,*exchange))
             projection = None if scene_metadata is None else db.execute("""

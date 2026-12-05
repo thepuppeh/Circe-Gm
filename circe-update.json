@@ -8,6 +8,7 @@
       "ai_models.py",
       "artwork_models.py",
       "artwork_profiles.py",
+      "campaign_clock.py",
       "campaign_corrections.py",
       "campaign_gameplay.py",
       "campaign_memory.py",
@@ -39,6 +40,9 @@
     ],
     "foundry": [
       "circe-gm.mjs",
+      "campaign-calendar.mjs",
+      "campaign-clock.mjs",
+      "campaign-clock-ui.mjs",
       "combat-actions-ui.mjs",
       "combat-actions.css",
       "combat-actions.mjs",
