@@ -68,14 +68,16 @@ export function vitalityBusy(actor) {
   return Boolean(actor && locks.has(actor.uuid));
 }
 
-export function vitalityOperation(actor,key,intent,run,{allowOffer=false}={}) {
+export function vitalityOperation(actor,key,intent,run,{allowOffer=false,category="unverified",manualTicket=null}={}) {
   activeGM();
   if (locks.has(actor.uuid)) return Promise.reject(Error("Foundry is already resolving this creature's vitality."));
   const next=Promise.resolve().then(async()=>{
     const state=vitalityState(actor);
     if (state.receipts[key]?.status==="complete") return state.receipts[key].result;
     if (state.receipts[key]?.status==="retired") throw Error("This native operation was already reconciled.");
-    if (state.intervention?.current || (!allowOffer && state.offer)) throw Error("Resolve the pending vitality decision first.");
+    const ticket=state.intervention?.current;
+    if (ticket && !(ticket.status==="manual" && ticket.id===manualTicket) || (!allowOffer && state.offer))
+      throw Error("Resolve the pending vitality decision first.");
     const receipt=state.receipts[key];
     if (receipt) {
       await flagIntervention(actor,state,key,intent,"The previous attempt has no confirmed final result. Review the actor and chat before resuming.");
@@ -89,7 +91,7 @@ export function vitalityOperation(actor,key,intent,run,{allowOffer=false}={}) {
       await save(actor,state);
       return result;
     } catch (error) {
-      await flagIntervention(actor,state,key,intent,error.message);
+      await flagIntervention(actor,state,key,intent,error.message,category);
       throw error;
     }
   });
@@ -127,7 +129,7 @@ export async function decideVitalityIntervention(actor,kind,ticket) {
   const updated=changeIntervention(state.intervention,{kind,ticket,alreadyIssued:true});
   if (updated===state.intervention) return;
   if (!updated.current && state.receipts[key]?.status==="issued") {
-    state.receipts[key]={status:"retired",observed:vitality(actor)};
+    state.receipts[key]={...state.receipts[key],status:"retired",observed:vitality(actor)};
     if (state.offer?.key===key || state.offer && key===`decision:${state.offer.key}`) delete state.offer;
   }
   state.intervention=updated;

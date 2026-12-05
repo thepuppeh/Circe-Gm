@@ -173,7 +173,7 @@ export function applyCommand(previous, command, context) {
   const current = command.actor === turn.id;
   const isCurrent = current && entry.round === turn.round && turn.round >= ledger.newestRound;
   const kind = command.kind;
-  const operation = ["strike","reload","stand","medicine","healing-consumable","spell"].includes(kind);
+  const operation = ["strike","reload","stand","medicine","healing-consumable","spell","sustain"].includes(kind);
   if (operation) requireRule(previous.operation?.status !== "pending",
     "Review the interrupted combat operation before starting another.");
   const payment = operation ? {
@@ -276,7 +276,7 @@ export function applyCommand(previous, command, context) {
         syncStun(entry, conditions);
       }
     } else {
-      requireRule(["activity", "stride", "step", "strike", "attack-activity", "reload","stand","medicine","healing-consumable","spell"].includes(kind), "Unknown action.");
+      requireRule(["activity", "stride", "step", "strike", "attack-activity", "reload","stand","medicine","healing-consumable","spell","sustain"].includes(kind), "Unknown action.");
       entry.movement = null;
       syncStun(entry, conditions);
       requireRule(mayAct(entry, conditions), "This combatant cannot act right now.");

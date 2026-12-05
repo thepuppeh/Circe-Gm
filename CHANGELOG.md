@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.20
+
+- Bridge `10.1.0-dev.20`, Foundry module `9.17.0`.
+- **Review or resolve in Circe** opens the native cast’s target and outcome window. Use Foundry targets for individual creatures and place a native burst, cone, line or emanation to preview the affected tokens.
+- Foundry supplies the spell DC and Fortitude, Reflex or Will results. Circe can apply typed damage for basic saves and spell attacks, and healing where the native spell supports it. The spell keeps its heightened rank and the original cast receipt.
+- For spell-specific outcomes, the GM can review each native save and apply a condition or effect linked by the spell. Take Over, Resume and Skip keep already-spent resources and recorded outcomes.
+- The combat panel offers Sustain for supported ongoing spells.
+- I tested a heightened Fireball with all four basic Reflex outcomes, Electric Arc with two targets, Blindness with native incapacitation, Fear and Haste with linked effects, Heal on a Dying ally, and Sustain in Foundry. A completed cast survived a Foundry restart without another save or HP change.
+- Automatic area targeting covers same-elevation tokens on square five-foot grids. Spell-specific outcomes and bespoke Sustain effects need a GM ruling. Recovery after a crash during a native write remains unverified.
+
 ## v10.1.0-dev.19
 
 - Bridge `10.1.0-dev.19`, Foundry module `9.16.0`.

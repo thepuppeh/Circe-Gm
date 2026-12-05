@@ -2,6 +2,8 @@
 import {nativeRollEvent} from "./combat-strikes.mjs";
 import {conditionActive} from "./conditions.mjs";
 import {interruptedVitality,vitalityBusy,vitalityOperation,vitalityState} from "./vitality.mjs";
+import {encounterTurn,tokenAnchor} from "./combat-actions.mjs";
+import {snapshotSpellTargets,spellTargetRule,targetAllowed,withinSpellRange} from "./spell-targeting.mjs";
 
 const MODULE="circe-pf2e-gm";
 const castOption="origin:action:slug:cast-a-spell";
@@ -62,11 +64,7 @@ function verifyTarget(caster, target, spell) {
       target.object.isAnimating || target.actor.statuses?.has("dead") ||
       uncertainVisibility.some(slug=>conditionActive(target.actor,slug))) throw Error("The spell target or visibility needs adjudication.");
   if (caster.uuid===target.uuid && !spell.isAttack) return;
-  const max=spell.range?.max;
-  const distance=caster.object.distanceTo(target.object);
-  if (!caster.parent.grid.isSquare || !/^(?:ft|feet)$/i.test(caster.parent.grid.units) ||
-      !Number.isFinite(max) || max<1 || !Number.isFinite(distance) || distance>max ||
-      caster.object.checkCollision(target.getCenterPoint(),{type:"sight",mode:"any"}))
+  if (!withinSpellRange(caster,target,spell))
     throw Error("Foundry cannot verify the spell’s range and clear path to this target.");
   if (spell.isAttack) {
     if (target.actor.getActiveTokens(true,true).find(token=>token.actor)?.uuid!==target.uuid)
@@ -97,7 +95,13 @@ export async function prepareSpell({caster,key,targets=[],combat,attacks=0}) {
     throw Error("Select exactly one other target for this spell attack.");
   if (spell.traits.has("attack") && !spell.isAttack)
     throw Error("This spell’s Attack activity needs native adjudication.");
-  for (const target of targets) verifyTarget(caster,target,spell);
+  const rule=spellTargetRule(spell.system.target?.value);
+  if (!spell.system.area && rule.max && targets.length>rule.max)
+    throw Error(`The native spell allows at most ${rule.max} targets.`);
+  if (!spell.system.area || spell.isAttack) for (const target of targets) {
+    if (!targetAllowed(caster,target,rule)) throw Error("The selected creature is not an eligible spell target.");
+    verifyTarget(caster,target,spell);
+  }
   return {...choice,caster,actor,targets,combat,attacks,attack:spell.isAttack};
 }
 
@@ -169,8 +173,12 @@ export function executeSpell(plan,id,stillValid) {
     await plan.actor.setFlag(MODULE,"vitality",JSON.stringify(state));
     if (!stillValid()) throw Error("The spell was cast. Its targeting changed before resolution.");
     const attack=plan.attack ? await nativeAttack(plan,key,card) : {};
+    const turn=encounterTurn(plan.combat);
     return {spellMessage:card.id,rank:plan.rank,resource:plan.resource.kind,
-      ...attack,private:attack.private || card.blind || Boolean(card.whisper?.length)};
+      ...attack,private:attack.private || card.blind || Boolean(card.whisper?.length),
+      resolution:{casterPosition:tokenAnchor(plan.caster),combat:plan.combat?.id ?? null,
+        round:turn?.round ?? null,sustained:plan.spell.system.duration?.sustained===true,
+        targets:plan.spell.system.area && !plan.attack ? [] : snapshotSpellTargets(plan.caster,plan.targets)}};
   });
 }
 

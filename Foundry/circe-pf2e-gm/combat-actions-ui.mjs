@@ -14,6 +14,8 @@ import {showMedicine} from "./medicine-ui.mjs";
 import {planHealingConsumable} from "./inventory.mjs";
 import {bindSpellCards, executeSpell, prepareSpell} from "./spellcasting.mjs";
 import {showSpellcasting, spellContextMatches} from "./spellcasting-ui.mjs";
+import {bindSpellResolution,mostRecentSpell,showSpellResolution} from "./spell-outcomes-ui.mjs";
+import {executeSustain,prepareSustain} from "./spell-sustain.mjs";
 
 import { hasTacticalTarget, reactiveThreats, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
 import { cachedCreatureTactics, creatureProfileOverride, prepareCreatureTactics } from "./creature-profiles.mjs";
@@ -175,7 +177,7 @@ function combatOperation(id, kind, key, details = {}) {
       }
       return prepareStrike({ combat, combatant, target, key, count, scene: canvas.scene });
     };
-    let strike, reload, supply, care, casting, spellStillValid;
+    let strike, reload, supply, care, casting, spellStillValid, sustain;
     if (kind === "strike") {
       if (!target || !targetMatches()) throw new Error("Target exactly one token in Foundry.");
       strike = plan();
@@ -218,6 +220,9 @@ function combatOperation(id, kind, key, details = {}) {
       request.label=`${casting.name} · Rank ${casting.rank}`;
       request.target=casting.targets[0]?.uuid;
       request.targetName=casting.targets.map(token=>token.name).join(", ");
+    } else if (kind==="sustain") {
+      sustain=prepareSustain(details.card,combat,combatant);
+      request.label=`Sustain ${sustain.source.spell.name}`;
     } else {
       const prepared = preparedStrikes(combatant.actor).find(candidate => candidate.key === key);
       reload = reloadOptions(prepared, combatant.actor);
@@ -257,7 +262,11 @@ function combatOperation(id, kind, key, details = {}) {
         await finish("complete",await executeHealingConsumable(care,request.id));
       } else if (kind==="spell") {
         issued=true;
-        await finish("complete",await executeSpell(casting,request.id,spellStillValid));
+        const {resolution:_context,...outcome}=await executeSpell(casting,request.id,spellStillValid);
+        await finish("complete",outcome);
+      } else if (kind==="sustain") {
+        issued=true;
+        await finish("complete",await executeSustain(sustain,request.id,isCurrent));
       } else if (kind === "reload") {
         const fresh = reloadOptions(preparedStrikes(combatant.actor).find(candidate => candidate.key === key), combatant.actor);
         const ammo = fresh?.choices.find(item => item.id === supply.id);
@@ -1057,6 +1066,8 @@ function render() {
   if (writer() && context.combatant.actor.spellcasting?.regular?.length)
     button(panel,"Spellcasting",()=>showSpellcasting(context.token,
       casting=>combatOperation(id,"spell",null,{casting})).catch(notify),canAct);
+  const lastSpell=writer() ? mostRecentSpell(context.token) : null;
+  if (lastSpell) button(panel,"Review last spell",()=>showSpellResolution(lastSpell).catch(notify));
   const reaction = entry?.reaction ? (mayAct(entry, context.conditions) && !activityRestriction(context.conditions,"reaction") ? "available" : "blocked by condition") : "unavailable";
   node("p", `Round ${turn.round} \u00b7 ${turn.id === id ? "Current turn" : "Off turn"} \u00b7 Reaction ${reaction}`, panel);
   node("p", entry ? `Actions ${remaining(entry)} left of ${entry.budget} \u00b7 ${entry.spent} spent \u00b7 ${entry.lost} lost \u00b7 ${entry.expired} expired` :
@@ -1197,6 +1208,7 @@ Hooks.on("getSceneControlButtons", controls => {
 
 Hooks.on("preMoveToken", beforeMove);
 bindSpellCards();
+bindSpellResolution((id,card)=>combatOperation(id,"sustain",null,{card}));
 Hooks.on("moveToken", afterMove);
 let panelEncounter;
 function refreshEncounter() {
