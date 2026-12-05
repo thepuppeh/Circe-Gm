@@ -31,6 +31,9 @@ export function damageConsequence(before, after, hit) {
   if (hit.adjudicate) return {review:hit.adjudicate};
   if (before.dying) return {dying:before.dying + (hit.critical ? 2 : 1)};
   if (before.hp === 0) return null;
+  const usesDying=!hit.nonlethal && hit.mode==="dying";
+  if (hit.immuneToUnconscious || (usesDying && hit.immuneToDying))
+    return {review:"Foundry reports immunity to a required knockout condition. Resolve the creature’s fate without applying those conditions."};
   if (hit.nonlethal || hit.mode === "knockout") return {unconscious:true, initiative:hit.mode !== "knockout"};
   if (hit.mode === "manual") return {review:"Decide the fate of this NPC in Foundry."};
   return {dying:(hit.critical ? 2 : 1) + before.wounded, unconscious:true, initiative:true};
@@ -222,6 +225,8 @@ export async function nativeDamage(actor, params, options) {
     const amount=nativeUpdates[0] ?? 0;
     const massive=actor.type==="character" && before.maxHP>0 && amount>=2*before.maxHP;
     const hit=damageConsequence(before,after,{amount,critical,nonlethal,mode,
+      immuneToUnconscious:actor.isImmuneTo?.("unconscious"),
+      immuneToDying:actor.isImmuneTo?.("dying"),
       adjudicate:special || (massive ? "Check the massive damage exception against the confirmed native damage." : "")});
     const result={amount,hpLost:before.hp-after.hp,tempLost:before.temp-after.temp,source:sourceId ?? key,
       message:cards[0].id,critical,nonlethal};

@@ -2,7 +2,7 @@
 
 Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the conversation around them.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.17/Circe-GM-v10.1.0-dev.17-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Phase 4D.2 Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.17.1/Circe-GM-v10.1.0-dev.17.1-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
@@ -20,7 +20,7 @@ Circe is a little project I started because I wanted a proper local AI gamemaste
 
 **Keep track of conditions and effects.** I can see what’s active, what PF2e has suppressed, and when an effect expires. Circe can use Stand and checks conditions before spending an action. I still step in for things like Escape or Retch when they depend on how the condition was applied.
 
-**Handle knockouts and recovery.** I can see who’s Dying or taking persistent damage, roll recovery from the combat panel, or spend Hero Points to stabilize. I can give an important NPC the same Dying rules as a player character.
+**Handle knockouts and recovery.** I can see who’s Dying or taking persistent damage, roll recovery from the combat panel, or spend Hero Points to stabilize. I can give an important NPC the same Dying rules as a player character. If a creature is immune to a condition the knockout would apply, Circe keeps the damage and lets me rule on what happens next.
 
 ## A look at Circe
 
@@ -42,11 +42,11 @@ The packaged Control Panel is for 64-bit Windows. You’ll need Python 3.10 or l
 
 ## What’s next?
 
-I’ve finished the six core combat milestones in Phase 4C, plus conditions, timed effects, and recovery. I still step in for tricky reactions, pursuit across scenes, capture, and special damage effects. Medicine and healing are next. After combat, I’d like to tackle independent NPCs, settlements, factions, and economies.
+I’ve finished the six core combat milestones in Phase 4C, plus conditions, timed effects, and recovery. I still step in for tricky reactions, pursuit across scenes, capture, and special damage effects. This download is for Phase 4D.2. Medicine and healing are in the newer [dev.18 release](https://github.com/thepuppeh/Circe-Gm/releases/tag/v10.1.0-dev.18). After combat, I’d like to tackle independent NPCs, settlements, factions, and economies.
 
 ![Dark pink roadmap showing completed combat and recovery milestones and plans for the living world](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.17/Circe-Living-World-Roadmap-dev.17.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.17.1/Circe-Living-World-Roadmap-dev.17.1.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

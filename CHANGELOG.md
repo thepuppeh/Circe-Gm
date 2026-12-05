@@ -2,6 +2,13 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.17.1
+
+- Bridge `10.1.0-dev.17.1`, Foundry module `9.14.1`. This is a fix for the Phase 4D.2 checkpoint.
+- A creature immune to a required knockout condition keeps the confirmed HP loss. Circe asks the GM to decide what happens before she applies Dying or Unconscious.
+- I ran the same knockout policy on an immune creature and a regular NPC in native Foundry. I also restarted with a Dying NPC, ongoing persistent damage, and a pending GM takeover. The finished damage stayed recorded, the next tick ran once, and Resume kept the HP I had set.
+- The restart tests covered saved state between turns. A crash while Foundry is writing HP or conditions, or between that write and Circe saving its receipt, still needs testing.
+
 ## v10.1.0-dev.17
 
 - Bridge `10.1.0-dev.17`, Foundry module `9.14.0`.

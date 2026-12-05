@@ -39,6 +39,14 @@ test("all four recovery degrees use the native degree and never re-add Wounded",
   assert.equal(recoveryConsequence({...state,dead:true},3),null);
 });
 
+test("native condition immunity prevents a partial knockout",()=>{
+  assert.match(damageConsequence(healthy,down,{...hit,immuneToUnconscious:true}).review,/immunity/);
+  assert.match(damageConsequence(healthy,down,{...hit,immuneToDying:true}).review,/immunity/);
+  assert.deepEqual(damageConsequence(healthy,down,{...hit,nonlethal:true,immuneToDying:true}),
+    {unconscious:true,initiative:true});
+  assert.equal(damageConsequence(healthy,down,{...hit,amount:0,immuneToUnconscious:true}),null);
+});
+
 test("zero HP and native tracker defeat do not imply death",()=>{
   const actor={statuses:new Set(),isDead:true,system:{attributes:{hp:{value:0,max:11}}}};
   assert.equal(combatantHealth({actor}).state,"down");
