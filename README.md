@@ -1,6 +1,6 @@
 # Circe GM
 
-Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the conversation around them.
+Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the story and can take over supported enemy turns.
 
 [Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.22/Circe-GM-v10.1.0-dev.22-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
@@ -10,23 +10,21 @@ Circe is a little project I started because I wanted a proper local AI gamemaste
 
 **Handle checks, gear, and shopping.** Foundry supplies the numbers for PF2e checks and keeps track of your inventory, equipped gear, and coins. Merchants keep their stock between visits. Open the shop window to browse, compare prices, set a quantity, and buy or sell using your actual Foundry inventory and funds.
 
-**Run a fight with Foundry.** Use the native combat tracker for initiative and turn order. The Circe panel tracks the three-action budget, Stride, Step, and reactions. Target a token to roll a melee, ranged, or unarmed Strike. Foundry supplies the attack modifier, AC, and damage roll. Circe tracks multiple attack penalties and handles ammunition and standard reloads alongside the action budget.
-
 **Give the campaign a face.** ComfyUI can make portraits and scenery. You can keep a favourite portrait, regenerate it, or go back to an older version. The Windows Control Panel starts and stops the bridge, shows service health, and keeps test and live profiles separate. In Foundry you can choose different installed AI models for narration, planning, and memory.
 
-**Let NPCs take their turns.** I can hand individual NPCs over to Circe or approve their actions one at a time. She can use your creature lore to give different opponents their own tactics. A pack might scatter after losing allies while a sentinel holds its post. Spellcasters use the spells they actually have in Foundry. They can look for a clear area, heal a wounded ally, or save a slot and use a cantrip. I can turn on **Pause for Reaction** to use an available Reactive Strike before the NPC moves on. If Circe gets stuck on a mechanical action, I can take over, resume from Foundry's current state, or skip it.
+### Combat
 
-**Finish a fight and get back to the story.** In the encounter panel I can record who got away, accept a surrender, or agree to a ceasefire. Circe can award XP through Foundry and transfer actual items from an NPC’s inventory. She saves the outcome so it can come up again later in the campaign.
+Circe can run a fight from initiative through the aftermath using Pathfinder 2e’s mechanics in Foundry. Enemies can take their own turns, move around the battlefield, attack, cast spells, heal allies, and manage their resources. She uses creature lore to give them different tactics. Goblins might gang up on you and start backing off when things go badly, while a mindless undead creature might keep fighting.
 
-**Keep track of conditions and effects.** I can see what’s active, what PF2e has suppressed, and when an effect expires. Circe can use Stand and checks conditions before spending an action. I still step in for things like Escape or Retch when they depend on how the condition was applied.
+Foundry handles initiative, movement, and the rolls. Circe tracks the three-action economy, reactions, and multiple attack penalties. The combat panels cover spell targeting and saves, conditions, Dying and recovery, and Medicine. When the fight ends, I can record a retreat or surrender, award XP, and transfer items from an NPC’s inventory.
 
-**Handle knockouts and recovery.** I can see who’s Dying or taking persistent damage, roll recovery from the combat panel, or spend Hero Points to stabilize. I can give an important NPC the same Dying rules as a player character.
+I can let Circe run supported enemy turns, approve actions one at a time, or take over. **Pause for Reaction** gives me a chance to use an available Reactive Strike before the NPC moves on. If an effect needs a ruling, Circe hands it back to me so I can resolve it and resume. [Combat and calendar walkthrough](docs/COMBAT-SMOKE-TEST.md)
 
-**Patch people up.** I can Treat Wounds between fights or use Battle Medicine and First Aid in combat. Circe can draw and use an owned healing potion or elixir and charge the actions it takes.
+### Time and calendar
 
-**Cast spells.** I can choose a prepared spell, a heightened spell, or a cantrip from Circe’s panel. Foundry spends the slot or Focus Points and supplies the spell card. I can preview who’s in a spell’s area, roll native saves, and apply supported damage, healing, and effects from the same card. The combat panel also lets me Sustain supported ongoing spells.
+Circe keeps track of campaign time using Golarion’s calendar or a custom one. Combat and timed activities advance the same clock, so Foundry knows when effects expire. I can log a wait or a stretch of travel, and set deadlines that can stop a long advance. The clock and scheduled events carry over between sessions, and I choose which events the players can see.
 
-**Keep campaign time.** I can use Golarion’s calendar or set up my own, record time spent waiting or travelling, and set deadlines that can stop a long advance. Foundry keeps the clock in step with combat, Medicine, and timed effects. I decide which events the players can see.
+This is the foundation for the living world I’m planning, where things will eventually happen even when the party is somewhere else.
 
 ## A look at Circe
 
@@ -48,7 +46,7 @@ The packaged Control Panel is for 64-bit Windows. You’ll need Python 3.10 or l
 
 ## What’s next?
 
-I’ve finished the core combat and spellcasting milestones and given the campaign a clock. I still handle tricky spell effects and decide what happens when a deadline comes due. Phase 4E.2 is next. Longer term, I want a world with independent NPCs, settlements, factions, and economies.
+The core combat, spellcasting, and campaign clock milestones are in place. Phase 4E.2 is next. Longer term, I want to see what happens when NPCs, settlements, factions, and economies start influencing each other.
 
 ![Dark pink roadmap showing Phases 4C and 4D and the campaign calendar milestone complete](docs/roadmap.png)
 
