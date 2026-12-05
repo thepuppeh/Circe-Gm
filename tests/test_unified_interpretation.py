@@ -2,6 +2,7 @@
 import json
 import tempfile
 import threading
+import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
@@ -233,3 +234,51 @@ class UnifiedInterpretationTests(MemoryFixture):
             finally:
                 server.shutdown()
                 thread.join()
+
+
+class GeographyInterpretationTests(unittest.TestCase):
+    def test_geography_read_does_not_authorize_travel(self):
+        text="Could I see the next town from here?"
+        plan=validate({"steps":[{"kind":"geography","approach":"nearby"}]},text,{})
+        self.assertEqual(plan["steps"],[{"kind":"geography","approach":"nearby","evidence":text}])
+
+    def test_geography_review_does_not_confuse_missing_facts_with_intent(self):
+        question="What country governs Grimsby?"
+        plan={"steps":[{"kind":"geography","approach":"location","target":"Grimsby"}]}
+        model=Mock(side_effect=[json.dumps(plan),'{"intent":"atlas"}'])
+        self.assertEqual(interpret(model,"test",question,{})["steps"][0]["kind"],"geography")
+        model=Mock(side_effect=[json.dumps(plan),'{"intent":"routine"}'])
+        self.assertEqual(interpret(model,"test","I shake the snow from my boots.",{})["steps"][0]["kind"],"routine")
+
+    def test_grounded_atlas_read_survives_mixed_dialogue_verdict(self):
+        question="I greet the ferryman and ask how far it is to Grimsby."
+        plan={"steps":[{"kind":"geography","approach":"distance","target":"Grimsby"}]}
+        model=Mock(side_effect=[json.dumps(plan),'{"intent":"dialogue"}'])
+        context={"geography":{"places":[{"id":"grimsby","name":"Grimsby"}]}}
+        self.assertEqual(interpret(model,"test",question,context)["steps"][0]["kind"],"geography")
+
+    def test_current_journey_read_does_not_need_an_invented_origin(self):
+        question="Where are we headed right now?"
+        plan={"steps":[{"kind":"geography","approach":"journey","item":"Unverified origin"}]}
+        model=Mock(side_effect=[json.dumps(plan),'{"intent":"atlas"}'])
+        context={"geography":{"journey_destination":"Grimsby","position_known":True}}
+        self.assertEqual(interpret(model,"test",question,context)["steps"],
+                         [{"kind":"geography","approach":"journey","evidence":question}])
+
+    def test_atlas_review_distinguishes_current_location_from_nearby_places(self):
+        question="What towns are nearest our camp?"
+        plan={"steps":[{"kind":"geography","approach":"position","target":"Camp"}]}
+        model=Mock(side_effect=[json.dumps(plan),'{"intent":"atlas","topic":"nearby"}'])
+        context={"geography":{"location":"Camp","position_known":True}}
+        self.assertEqual(interpret(model,"test",question,context)["steps"],
+                         [{"kind":"geography","approach":"nearby","evidence":question}])
+
+    def test_grounded_atlas_fallback_remains_read_only_after_failed_review(self):
+        question="How long would it take to walk to Grimsby?"
+        plan={"steps":[{"kind":"geography","approach":"route","target":"Grimsby"}]}
+        model=Mock(side_effect=[json.dumps(plan),'{"intent":"other"}']*3)
+        context={"geography":{"places":[{"id":"grimsby","name":"Grimsby"}]}}
+        self.assertEqual([step["kind"] for step in interpret(model,"test",question,context)["steps"]],["geography"])
+        trip={"geography":{"journey_destination":"Grimsby","position_known":True}}
+        model=Mock(side_effect=[json.dumps(plan),'{"intent":"other"}']*3)
+        self.assertEqual([step["kind"] for step in interpret(model,"test",question,trip)["steps"]],["geography"])

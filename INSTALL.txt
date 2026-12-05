@@ -31,6 +31,11 @@ First download and setup
    in Token Controls. Use Buy or
    Sell, select an item and quantity, review the verified price, then confirm.
    Natural-language trading is experimental.
+7. To use the World Map, sign in as GM, set up the Circe Campaign Clock, and
+   open Circe World Map under Token Controls. Use Import a geographic layer
+   to add your own GeoJSON or an EPSG:4326 GeoPackage. Map data is a separate
+   download that you provide. See docs/WORLD-MAP.md for source links, import
+   settings, and the steps for choosing and confirming a route.
 
 
 Prepare a separate test installation

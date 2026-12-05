@@ -5,5 +5,5 @@
   "python": "3.13.18",
   "openssl": "3.5.10",
   "pyinstaller": "6.22.3",
-  "panel_sha256": "80cee97e35e6a3b5da34f205ce872d67ad7863a52c8b5b631ffad38773fa99b9"
+  "panel_sha256": "b60b2a1f788bc6896f05b70046ece48d3e6239abf1011059ad435d9fe74b27c5"
 }

@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.23
+
+- Bridge `10.1.0-dev.23`, Foundry module `9.20.0`.
+- Import local PathfinderWiki and custom geographic layers with source versions, stable IDs, hierarchy and persistent campaign overrides.
+- Use the GM’s World Map for location search, layer display, measured road routes and explicitly estimated wilderness travel.
+- Track confirmed travel through Foundry's campaign clock. A deadline can stop the journey without marking the destination reached. Repeated or uncertain clock operations do not spend travel twice.
+- I ran Arbo to Ferny and Thornkeep to Fort Riverwatch in Foundry. Both trips kept their position, elapsed time and remaining distance after restarting. Declining a crossing left the journal and clock alone, and replaying a travel receipt did not advance either trip.
+- Live Ollama checks covered the party's current position, nearby places, directions, regional relationships, distances and travel times. The atlas computes measurements, and the campaign clock supplies the remaining time on an active trip.
+- The road export covers parts of Golarion. Circe labels short estimated approaches and wilderness routes, and flags river intersections for GM review. Natural-language travel can hand off to the World Map, where the GM confirms and advances the journey. Bring your own map data using the [World Map import guide](docs/WORLD-MAP.md).
+
 ## v10.1.0-dev.22
 
 - Bridge `10.1.0-dev.22`, Foundry module `9.19.0`.

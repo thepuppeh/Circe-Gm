@@ -1,30 +1,34 @@
 # Circe GM
 
-Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the story and can take over supported enemy turns.
+I started Circe because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules, and let me wander off the obvious path. Eventually I'd like her to run a living world that keeps going when the party is somewhere else. Right now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the story.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.22/Circe-GM-v10.1.0-dev.22-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.23/Circe-GM-v10.1.0-dev.23-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
-**Remember the campaign.** Circe keeps track of scenes, conversations, and past events across sessions. She can recall what happened earlier, tie a nickname back to a known NPC, and use your own rulebook PDFs to look up relevant passages. If you like keeping a campaign wiki, she can export notes to Obsidian.
+**Remember the campaign.** She keeps track of NPCs, conversations, and past events. I can ask what happened last session, look up a rule in my own PDFs, or export notes to Obsidian.
 
-**Handle checks, gear, and shopping.** Foundry supplies the numbers for PF2e checks and keeps track of your inventory, equipped gear, and coins. Merchants keep their stock between visits. Open the shop window to browse, compare prices, set a quantity, and buy or sell using your actual Foundry inventory and funds.
+**Handle checks, gear, and shopping.** Foundry supplies the numbers for checks, inventory, equipment, and coins. Merchants keep their stock between visits. I can browse, set a quantity, and buy or sell from the shop window.
 
-**Give the campaign a face.** ComfyUI can make portraits and scenery. You can keep a favourite portrait, regenerate it, or go back to an older version. The Windows Control Panel starts and stops the bridge, shows service health, and keeps test and live profiles separate. In Foundry you can choose different installed AI models for narration, planning, and memory.
+**Make it my own.** I can use ComfyUI for portraits and scenery, keep favourites, or restore earlier versions. The Windows Control Panel runs the bridge, checks services, and keeps test and live profiles separate. I can pick local models for narration, planning, and memory.
 
 ### Combat
 
-Circe can run a fight from initiative through the aftermath using Pathfinder 2e’s mechanics in Foundry. Enemies can take their own turns, move around the battlefield, attack, cast spells, heal allies, and manage their resources. She uses creature lore to give them different tactics. Goblins might gang up on you and start backing off when things go badly, while a mindless undead creature might keep fighting.
+Circe can take supported enemy turns in Foundry. Enemies move into reach, strike, reload, and cast spells from their sheets. A spellcaster might save a slot, heal an ally, or wait for a clear shot. Creature lore shapes tactics and morale. Goblins might gang up and scatter when the fight turns. Mindless undead might keep coming.
 
-Foundry handles initiative, movement, and the rolls. Circe tracks the three-action economy, reactions, and multiple attack penalties. The combat panels cover spell targeting and saves, conditions, Dying and recovery, and Medicine. When the fight ends, I can record a retreat or surrender, award XP, and transfer items from an NPC’s inventory.
+Foundry handles the rolls, from initiative to saves. Circe tracks actions, movement, reactions, and multiple attack penalties. The panels cover spells, conditions, Dying, recovery, and Medicine. After a fight I can record retreat or surrender, award XP, and transfer loot.
 
-I can let Circe run supported enemy turns, approve actions one at a time, or take over. **Pause for Reaction** gives me a chance to use an available Reactive Strike before the NPC moves on. If an effect needs a ruling, Circe hands it back to me so I can resolve it and resume. [Combat and calendar walkthrough](docs/COMBAT-SMOKE-TEST.md)
+I can let Circe run enemies, approve each action, or play the turns myself. **Pause for Reaction** lets me take an available Reactive Strike or pass. For anything that needs a ruling, I can take over in Foundry, then resume or skip the action. [Combat and calendar walkthrough](docs/COMBAT-SMOKE-TEST.md)
 
 ### Time and calendar
 
-Circe keeps track of campaign time using Golarion’s calendar or a custom one. Combat and timed activities advance the same clock, so Foundry knows when effects expire. I can log a wait or a stretch of travel, and set deadlines that can stop a long advance. The clock and scheduled events carry over between sessions, and I choose which events the players can see.
+I can use Golarion’s calendar or bring my own. Combat, timed activities, and travel use the same persistent clock. I can schedule a deadline that interrupts travel and choose which events players see.
 
-This is the foundation for the living world I’m planning, where things will eventually happen even when the party is somewhere else.
+### World map and travel
+
+I can bring in PathfinderWiki layers or my own maps and use them offline. In chat I can ask where we are, what’s nearby, or how long a trip might take. The World Map uses connected roads where available and offers wilderness estimates for gaps.
+
+The party’s position and journey carry over between sessions. Natural-language travel is still experimental, so I confirm and advance trips in the World Map. Bring your own geography files. [World Map and import guide](docs/WORLD-MAP.md)
 
 ## A look at Circe
 
@@ -36,21 +40,19 @@ This is the foundation for the living world I’m planning, where things will ev
 
 ## How it fits together
 
-**Ollama** runs the AI models on your machine, and **Python** connects them to Foundry. Circe saves campaign history in **SQLite**. If you set up an embedding model, optional **LanceDB** helps her find older memories by meaning. **Obsidian** can show the notes she exports, and **ComfyUI** handles the optional artwork.
-
-There’s no paid cloud AI subscription to sign up for. You’ll need your own Foundry licence, local models, rulebooks, and any artwork models or other resources you want to use.
+**Ollama** runs the AI locally and **Python** connects it to Foundry. **SQLite** saves the campaign, optional **LanceDB** helps find older memories by meaning, **Obsidian** shows exported notes, and **ComfyUI** makes artwork. You bring your own models, rulebooks, and Foundry licence.
 
 ## Want to try it?
 
-The packaged Control Panel is for 64-bit Windows. You’ll need Python 3.10 or later, Ollama, Foundry VTT with the PF2e system, and Foundry 14 for the combat panel. I’d start with a smaller model on a machine with **16 GB of RAM**, and aim for **32 GB** if you want to run larger models or use artwork as well. A compatible GPU helps with local models and is especially useful for ComfyUI. The [installation guide](INSTALL.txt) has the setup steps.
+The Windows ZIP is for 64-bit Windows. You’ll need Python 3.10+, Ollama, and Foundry VTT with PF2e. I tested this release in Foundry 14. I’d start with a small model and **16 GB of RAM**, or aim for **32 GB** for larger models and artwork. A compatible GPU helps. [Installation guide](INSTALL.txt)
 
 ## What’s next?
 
-The core combat, spellcasting, and campaign clock milestones are in place. Phase 4E.2 is next. Longer term, I want to see what happens when NPCs, settlements, factions, and economies start influencing each other.
+Next on the roadmap is what happens along the way when the party explores. Longer term, I want NPCs, settlements, factions, and economies to influence each other.
 
-![Dark pink roadmap showing Phases 4C and 4D and the campaign calendar milestone complete](docs/roadmap.png)
+![Circe roadmap showing combat, spellcasting, the campaign clock, and persistent travel](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.22/Circe-Living-World-Roadmap-dev.22.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.23/Circe-Living-World-Roadmap-dev.23.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {clockSnapshot,registerClock} from "./campaign-clock.mjs";
 import "./campaign-clock-ui.mjs";
+import "./world-map.mjs";
 import { requestGMIntervention } from "./gm-intervention.mjs";
 import { bindEncounterResolution } from "./encounter-resolution-ui.mjs";
 import {executeInventory, inventoryReceipt, inventorySnapshot, parseInventoryCommand, planInventory} from "./inventory.mjs";
@@ -10,7 +11,7 @@ import {eligibleMerchandise} from "./merchant-stock.mjs";
 import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.19.0";
+const MODULE_VERSION = "9.20.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";

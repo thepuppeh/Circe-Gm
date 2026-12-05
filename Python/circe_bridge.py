@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write, render_recollection
+from geography import Geography, geography_answer, geography_context, matching_places, travel_quote
 from campaign_clock import active_deadlines, clock_reading, duration_suggestion, mirror_schedule
 from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
@@ -46,7 +47,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.22"
+BRIDGE_VERSION = "10.1.0-dev.23"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -868,12 +869,126 @@ def action_context(data, campaign, scene):
             "pending":dict(pending) if pending else None,
             "combat":narrative_context(encounter_state(data), None, campaign),
             "campaign_clock":clock_reading(data.get("campaignClock")),
+            "geography":atlas_planning_context(data,campaign,scene),
             **({"establishment":shop,"shopkeeper":keeper} if keeper else {}),
             **({"displayed_item":item} if item else {})}
 
 
 def action_error(text):
     return {"action":"reply", "text":text, "setting":True}
+
+
+def atlas_engine():
+    return Geography(MEMORY.base/"circe-geography.sqlite3") if MEMORY is not None else None
+
+
+def atlas_context(data,campaign,scene=None):
+    engine=atlas_engine()
+    clock=data.get("campaignClock")
+    projection=clock.get("geography") if clock_reading(clock) else None
+    anchored=False
+    try:
+        if not engine or not engine.path.exists():
+            return geography_context(projection) or {}
+        if projection is None and not (isinstance(clock,dict) and clock.get("geographyWithheld") is True):
+            scene=scene or MEMORY.scenes.snapshot(campaign)
+            settlement=(scene or {}).get("place",{}).get("settlement")
+            if settlement and not scene.get("in_transit"):
+                points=[row for row in engine.features(campaign,query=settlement,gm=False)
+                        if row["name"].casefold()==settlement.casefold() and row["kind"] in {"settlement","city","town","village"}
+                        and row["geometry"]["type"]=="Point"]
+                if len(points)==1:
+                    defaults=clock.get("geographyDefaults") if clock_reading(clock) else None
+                    projection={**(defaults if isinstance(defaults,dict) else {}),"location":settlement,
+                                "position":points[0]["geometry"]["coordinates"]}
+                    anchored=True
+        atlas=engine.public_atlas(campaign,data.get("text",""),projection)
+        if anchored:
+            atlas["scene_anchor"]=True
+        return atlas
+    except (ValueError,TypeError,sqlite3.Error,OSError):
+        return geography_context(projection) or {}
+
+
+def atlas_planning_context(data,campaign,scene):
+    atlas=atlas_context(data,campaign,scene)
+    if not atlas:
+        return {}
+    return {"location":atlas.get("location"),
+            "journey_destination":atlas.get("destination"),
+            "position_known":atlas.get("position") is not None,
+            "places":[{key:place[key] for key in ("id","name","kind")} for place in atlas.get("places",[])]}
+
+
+def atlas_read(data,campaign,step):
+    atlas=atlas_context(data,campaign)
+    target, origin=(step.get(key,"") for key in ("target","item"))
+    topic=step.get("approach","route")
+    if topic in {"position","journey"}:
+        return action_error(geography_answer(atlas,topic=topic))
+    if (atlas.get("destination") and not atlas.get("places") and topic in {"location","route","distance"}
+            and target.casefold() in ("",atlas["destination"].casefold())):
+        return action_error(geography_answer(atlas,topic="journey"))
+    if topic=="location":
+        origin=""
+    if origin.casefold()==str(atlas.get("location") or "").casefold():
+        origin=""
+    if atlas.get("destination") and topic in {"route","direction","distance"} and not matching_places(atlas,origin) and (
+        target.casefold()==atlas["destination"].casefold() or any(
+            place["id"]==target and place["name"].casefold()==atlas["destination"].casefold()
+            for place in atlas.get("places",[])
+        )
+    ):
+        return action_error(geography_answer(atlas,topic="journey"))
+    anchor=atlas["location"] if atlas.get("scene_anchor") and not origin else ""
+    if topic=="nearby":
+        anchor=atlas["location"] if atlas.get("scene_anchor") else ""
+        return action_error(geography_answer(atlas,origin=anchor,topic=topic))
+    if topic=="location" and not atlas.get("places") and target.casefold() in ("",str(atlas.get("location") or "").casefold()):
+        return action_error(geography_answer(atlas,topic="position"))
+    if origin:
+        approved=[row for row in matching_places(atlas,origin) if row.get("point")]
+        if len(approved)!=1:
+            return action_error("I can't identify an unambiguous public map entry for the requested starting point.")
+        atlas=atlas_engine().public_atlas(campaign,data["text"],{key:atlas.get(key) for key in ("radius","speed")} |
+            {"position":approved[0]["point"],"location":approved[0]["name"]})
+        origin=approved[0]["name"]
+    candidates=matching_places(atlas,target) if target else atlas.get("places",[])
+    if len(candidates)==1 and candidates[0].get("point") and atlas.get("position") != candidates[0]["point"]:
+        atlas["route_quote"]=travel_quote(atlas_engine(),campaign,atlas,candidates[0])
+    return action_error(geography_answer(atlas,target,origin or anchor,topic))
+
+
+def atlas_travel_destination(data,campaign,step,scene):
+    atlas=atlas_context(data,campaign)
+    kinds={"settlement","city","town","village"}
+    places=[place for place in atlas.get("places",[]) if place["kind"] in kinds]
+    target=step.get("target","").casefold()
+    exact=[place["name"] for place in places if target in (place["name"].casefold(),place["id"])]
+    destination=exact[0] if exact else places[0]["name"] if len(places)==1 else ""
+    current=atlas.get("location") or (scene or {}).get("place",{}).get("settlement") or ""
+    if len(places)>1 and not destination:
+        return ""
+    return destination if destination and destination.casefold()!=current.casefold() else None
+
+
+ATLAS_NARRATION_SCHEMA={"type":"object","properties":{"geographic_claim":{"type":"boolean"}},
+                        "required":["geographic_claim"],"additionalProperties":False}
+
+
+def atlas_narration_claim(model,text,reply):
+    """Keep factual geography out of unstructured narration, including NPC dialogue."""
+    try:
+        raw=chat(model,("Does the player's turn request a map fact, or does the completed narration present a "
+            "geographic fact? Geographic facts include regional affiliation, relative direction, distance, travel "
+            "time, ordinary or secret routes, crossings, or arrival at a different named settlement. An NPC "
+            "claim about any of these counts. Name mentions, local atmosphere and an imagined possibility "
+            "without a claim do not count. Return a JSON boolean under geographic_claim."),
+            json.dumps({"player":text,"narration":reply},ensure_ascii=False),format=ATLAS_NARRATION_SCHEMA,
+            think=False,timeout=35,options={"temperature":0,"num_predict":60})
+        return decode_extraction(raw).get("geographic_claim") is not False
+    except (OSError,ValueError,TypeError):
+        return True
 
 
 def canonical_foundry_merchant(context, npc, target, focus, candidates):
@@ -1264,6 +1379,8 @@ def planned_progress(data, steps, *, resume=False):
                                 provision=data.get("gmControl") is True and data.get("inventoryActions") is True)
         elif kind == "market":
             result = market_reply(campaign,scene)
+        elif kind == "geography":
+            result = atlas_read(data,campaign,step)
         elif kind == "clarify":
             question = step["reason"]
             if GM_OWNED_QUESTION.search(question) or not question.rstrip().endswith("?"):
@@ -1284,6 +1401,10 @@ def planned_progress(data, steps, *, resume=False):
                 result = action_error(question)
         elif kind == "blocked":
             result = gm_segment(segment, is_ooc=False)
+        elif kind == "move" and (target:=atlas_travel_destination(segment,campaign,step,scene)) is not None:
+            destination=atlas_read(segment,campaign,{**step,"target":target}) if target else action_error(
+                "Choose the destination in the World Map so Circe can measure the journey.")
+            result=action_error(destination["text"]+"\nConfirm the route and start travel in the World Map. The party has not moved.")
         elif kind in NARRATION | {"check"}:
             result = gm_segment(segment, is_ooc=False)
         else:
@@ -1780,6 +1901,12 @@ def gm_segment(data, *, is_ooc, verified=None):
     character_state = RULESET.character_state(data, text, budget("CIRCE_SHEET_CONTEXT_CHARS", 5200), scene=True)
     system_prompt += RULESET.character_prompt(character_state)
     history = data.get("history", []) or []
+    geography = atlas_context(data,campaign)
+    if geography:
+        system_prompt += ("\nPublic atlas and confirmed map state: " + json.dumps(geography, ensure_ascii=False)
+                          + "\nDistinguish imported source records from campaign-generated places. Use only this "
+                            "atlas for mapped geography. Do not invent map locations, distances, directions, borders, "
+                            "route times or crossings. Keep narration at the confirmed position until a journey advances.")
     clock = clock_reading(data.get("campaignClock"))
     if clock:
         visible = active_deadlines(data["campaignClock"], clock["tick"])
@@ -2010,6 +2137,18 @@ def gm_segment(data, *, is_ooc, verified=None):
     if not reply:
         raise ValueError("Empty GM response")
     request_trace.log("narration", text=reply, verified=verified, ooc=is_ooc)
+    if not is_ooc and not in_encounter and verified is None and geography:
+        current=str(geography.get("location") or "").casefold()
+        remote=sorted({place["name"] for place in geography.get("places",[]) if place["name"].casefold()!=current})
+        narrated_places=atlas_context({**data,"text":reply},campaign).get("places",[])
+        discussed={key.casefold() for key in (*remote,str(geography.get("destination") or ""),current)}
+        introduced=any(place["name"].casefold() not in discussed for place in narrated_places)
+        if (remote or introduced) and atlas_narration_claim(models["planner"],text,reply):
+            target=remote[0] if len(remote)==1 else ""
+            request_trace.log("atlas_narration_guard", target=target, introduced=introduced)
+            if remote:
+                return atlas_read(data,campaign,{"target":target})
+            return action_error("The narration tried to introduce an unconfirmed map detail. The scene and party position are unchanged.")
     if commercial_dialogue and has_stock_claim(models["planner"],reply):
         return action_error("Check the merchant's current stock or ask for a price before making a trade.")
     if not is_ooc and MECHANICAL_CLAIM.search(reply):
@@ -2176,10 +2315,10 @@ class TesterHandler(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 131072 or self.headers.get_content_type() != "application/json":
+            if not 0 < length <= 12_000_000 or self.headers.get_content_type() != "application/json":
                 return self.send_error(400)
             data = json.loads(self.rfile.read(length))
-            if not isinstance(data, dict):
+            if not isinstance(data, dict) or length > 131072 and data.get("action") != "geography-import":
                 return self.send_error(400)
         except (ValueError, UnicodeError):
             return self.send_error(400)
@@ -2197,6 +2336,26 @@ class TesterHandler(BaseHTTPRequestHandler):
                 result = (MODELS.catalog(refresh=data.get("refresh") is True) if data["action"] == "model-catalog"
                           else {"models": MODELS.validate_settings(data.get("models"))})
             except (OSError, ValueError, KeyError) as error:
+                result = {"error": str(error)}
+            return self.send_result(result)
+        geographic = data.get("action")
+        if geographic in ("geography-import", "geography-features", "geography-route", "geography-discover"):
+            try:
+                from encounter_resolution import identifier
+                if MEMORY is None or data.get("gmControl") is not True:
+                    raise ValueError("Open the map as the active GM on the bridge host.")
+                campaign = identifier(data.get("campaign"))
+                engine = Geography(MEMORY.base / "circe-geography.sqlite3")
+                if geographic == "geography-import":
+                    result = engine.import_collection(campaign, data)
+                elif geographic == "geography-route":
+                    result = engine.route(campaign, data)
+                elif geographic == "geography-discover":
+                    result = engine.override(campaign, data)
+                else:
+                    result = {"features": engine.features(campaign, query=data.get("query",""),
+                                                          box=data.get("box"), all_rows=data.get("all") is True)}
+            except (TypeError, KeyError, ValueError, sqlite3.Error, OSError) as error:
                 result = {"error": str(error)}
             return self.send_result(result)
         if data.get("action") in {"calendar-sync", "calendar-estimate"}:

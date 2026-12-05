@@ -53,3 +53,22 @@
 .circe-campaign-clock [role="status"]:empty {
   display: none;
 }
+
+.circe-world-map {
+  width: min(810px, calc(100vw - 130px));
+}
+
+.circe-world-map svg {
+  background: #1c1824;
+  border: 1px solid #534459;
+  width: 100%;
+  aspect-ratio: 2;
+  cursor: grab;
+}
+
+.circe-world-map svg .place { fill: #efa8cc; cursor: pointer; }
+.circe-world-map svg .hidden-location { fill: #af91ef; cursor: pointer; }
+.circe-world-map svg .party { fill: #a4f5c2; }
+.circe-world-map svg .terrain { stroke: #8d7e9f; }
+.circe-world-map svg .routes { stroke: #ccb88d; }
+.circe-world-map svg .planned { stroke: #f3bb6c; stroke-width: 2; }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {activityLimits,advanceTarget,calendarDefinition,checkedDuration,clockLabel,dateAt,dateSeconds,dueEvents,publicEvents,recoverAdvance}
   from "./campaign-calendar.mjs";
+import {makeJourney,recordJourneyAdvance,travelState} from "./geographic-journey.mjs";
 import {changeIntervention} from "./gm-intervention.mjs";
 
 const MODULE="circe-pf2e-gm";
@@ -10,6 +11,8 @@ let queue=Promise.resolve();
 let scheduled=false;
 let lastMirror=null;
 let mirrorQueue=Promise.resolve();
+let geography;
+let geographyWithheld=false;
 export const clockGM=()=>game.user?.isActiveGM===true;
 export const worldTick=()=>Math.floor(game.time.worldTime);
 export const clockConfig=()=>game.settings.get(MODULE,"campaignCalendar");
@@ -22,6 +25,15 @@ export function registerClock() {
   game.settings.register(MODULE,"campaignSchedule",{scope:"world",config:false,type:Object,default:{revision:0,events:[]},
     onChange:()=>Hooks.callAll("circe.clock")});
   game.settings.register(MODULE,"campaignClockJournal",{scope:"world",config:false,type:String,default:""});
+  game.settings.register(MODULE,"geographyTravelDefaults",{scope:"world",config:false,type:Object,default:{}});
+}
+
+export function travelDefaults() {return game.settings.get(MODULE,"geographyTravelDefaults") ?? {};}
+
+export async function saveTravelDefaults(radius,speed) {
+  if (!clockGM() || !Number.isFinite(radius) || radius<1 || radius>100000 ||
+      !Number.isInteger(speed) || speed<5 || speed>200) throw Error("Set a valid world radius and party travel Speed as GM.");
+  await game.settings.set(MODULE,"geographyTravelDefaults",{radius,speed});
 }
 
 function nativeClock() {
@@ -67,7 +79,9 @@ export function clockSnapshot() {
     if (!display.date) return undefined;
     const {revision,events}=publicSchedule();
     if (clockGM() && revision) mirror({revision,events});
-    return {...display,revision,events};
+    const geographyDefaults=travelDefaults();
+    return {...display,revision,events,geographyDefaults,geographyWithheld,
+      geography:geography && {...geography,...geographyDefaults}};
   } catch {return undefined;}
 }
 
@@ -136,10 +150,23 @@ async function publish(state) {
   if (projection.revision) mirror(projection);
 }
 
+function readGeography(state) {
+  const pos=state.geographicPosition;
+  const journey=state.journey?.status==="underway" ? state.journey : null;
+  geographyWithheld=Boolean(pos && (pos.private || pos.location?.visibility==="hidden" ||
+    journey?.route.destination.visibility==="hidden"));
+  geography=pos && !geographyWithheld ?
+    {location:pos.location?.name ?? null,position:pos.point,
+      ...(journey ? {destination:journey.route.destination.name,remainingSeconds:travelState(journey).remaining,
+        remainingKm:journey.route.km-travelState(journey).km,routeType:journey.route.style,
+        estimatedApproaches:journey.route.style==="mapped" && journey.route.legs.some(leg=>!leg.edge)} : {})} : undefined;
+}
+
 async function save(doc,state) {
   if (state.operation && state.operation.status!=="issued")
     state.receipts={...state.receipts,[state.operation.id]:state.operation};
   await doc.setFlag(MODULE,"clock",state);
+  readGeography(state);
   await publish(state);
   Hooks.callAll("circe.clock");
 }
@@ -155,6 +182,7 @@ function reconcile(state) {
   let changed=state.events.some((event,i)=>event!==previous[i]);
   if (state.operation?.status==="issued") {
     state.operation=recoverAdvance(state.operation,worldTick());
+    recordJourneyAdvance(state,state.operation);
     changed=true;
     if (state.operation.status==="review") ticket(state,state.operation.id,"Review the interrupted clock advance",
       "Check Foundry’s current time. Resume keeps that time and clears the uncertain advance.", "unverified");
@@ -174,6 +202,7 @@ export function refreshClock() {
     scheduled=false;
     const doc=await journal();
     const state=stateOf(doc);
+    readGeography(state);
     if (!doc) return;
     if (reconcile(state)) await save(doc,state);
     else await publish(state);
@@ -258,6 +287,36 @@ export function discardRemainingTime() {
   });
 }
 
+export function positionParty(place) {
+  return serialized(async()=>{
+    const doc=await journal({create:true}),state=stateOf(doc);
+    if (activeCombat() || state.journey?.status==="underway" || state.intervention?.current ||
+        state.operation?.status==="issued") throw Error("Resolve the current encounter or journey first.");
+    const point=place?.geometry?.coordinates;
+    if (place?.geometry?.type!=="Point" || !Array.isArray(point) || point.length!==2 ||
+        !point.every(Number.isFinite)) throw Error("Choose a verified map point.");
+    state.geographicPosition={point,location:{id:place.id,name:place.name,visibility:place.visibility}};
+    await save(doc,state);
+  });
+}
+
+export function changeJourney(action,route) {
+  return serialized(async()=>{
+    const doc=await journal({create:true}),state=stateOf(doc);
+    if (activeCombat() || state.intervention?.current || state.operation?.status==="issued" || state.remaining)
+      throw Error("Resolve the current encounter, clock activity or GM decision first.");
+    if (!state.geographicPosition || !clockConfig().mode) throw Error("Set the party’s map position and configure the clock first.");
+    if (action==="cancel") {
+      if (state.journey?.status==="underway") state.journey.status="cancelled";
+    } else if (action==="start") {
+      state.journey=makeJourney(foundry.utils.randomID(),route,state.geographicPosition.point,worldTick());
+      state.journey.private=state.geographicPosition.private || state.geographicPosition.location?.visibility==="hidden" ||
+        route.destination.visibility==="hidden";
+    } else throw Error("Unknown journey action.");
+    await save(doc,state);
+  });
+}
+
 export function advanceClock(request) {
   return serialized(async()=>{
     if (!clockGM()) throw Error("The active GM manages time and events.");
@@ -276,14 +335,19 @@ export function advanceClock(request) {
     const carry=state.remaining;
     const kind=request.resume ? carry?.kind : request.kind;
     const explicit=kind==="adjust";
-    const intended=request.resume ? carry?.target :
-      explicit ? request.target : now+checkedDuration(config,kind,request.minutes);
+    const journey=kind==="journey" ? state.journey : null;
+    if (kind==="journey" && (journey?.status!=="underway" || request.journey!==journey.id || request.progress!==journey.spent ||
+        !Number.isSafeInteger(request.minutes) || request.minutes<1 || request.minutes>480))
+      throw Error("The journey changed. Select up to eight hours of confirmed travel.");
+    const intended=request.resume ? carry?.target : explicit ? request.target : journey ?
+      now+Math.min(request.minutes*60,travelState(journey).remaining) : now+checkedDuration(config,kind,request.minutes);
     if (!Number.isSafeInteger(intended) || intended===now || request.resume && intended<now)
       throw Error("There is no remaining time to advance. Review the current date.");
     displayTime(intended,config);
     const target=advanceTarget(state.events,now,intended,{interrupt:!explicit});
-    const operation={id:request.id,before:now,target,kind,status:"issued"};
-    state.remaining=target<intended ? {target:intended,kind} : null;
+    const operation={id:request.id,before:now,target,kind,status:"issued",
+      ...(journey ? {journey:journey.id,progress:journey.spent} : {})};
+    state.remaining=!journey && target<intended ? {target:intended,kind} : null;
     state.operation=operation;
     await save(doc,state);
     if (now!==worldTick() || activeCombat() || !clockGM()) {
@@ -298,6 +362,7 @@ export function advanceClock(request) {
       if (now!==target) await game.time.advance(target-now);
       if (worldTick()!==target) throw Error("Foundry’s clock did not reach the expected tick.");
       operation.status="complete";
+      recordJourneyAdvance(state,operation);
     } catch (error) {
       operation.status="review";
       ticket(state,operation.id,"Review the clock advance",error.message,"unverified");
