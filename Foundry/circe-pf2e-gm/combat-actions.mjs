@@ -1,3 +1,4 @@
+import { activeCondition, activityRestriction, conditionActive } from "./conditions.mjs";
 import { encounterState } from "./combat.mjs";
 import { tacticalModes, tacticalProfiles } from "./tactical-npc.mjs";
 import { changeIntervention } from "./gm-intervention.mjs";
@@ -121,9 +122,8 @@ export function tokenAnchor(token) {
 }
 
 export function actorConditions(actor) {
-  const get = slug => actor?.conditions?.bySlug?.(slug, { active: true })?.[0]
-    ?? actor?.getCondition?.(slug);
-  const has = slug => Boolean(actor?.conditions?.hasType?.(slug) || actor?.hasCondition?.(slug) || get(slug));
+  const get = slug => activeCondition(actor,slug);
+  const has = slug => conditionActive(actor,slug);
   const stunned = get("stunned");
   const value = stunned?.value ?? stunned?.system?.value?.value;
   const conditionValue = condition => Math.max(0, Math.trunc(condition?.value ?? condition?.system?.value?.value ?? 0)) || 0;
@@ -143,7 +143,14 @@ export function actorConditions(actor) {
     quickened: has("quickened"),
     stunned: stunned ? { id: stunned.id, value, duration: !Number.isInteger(value) || value <= 0 } : null,
     incapacitated: actor?.statuses?.has?.("dead") || ["unconscious", "paralyzed", "petrified", "dead"].some(has),
-    immobilized: has("immobilized"),
+    immobilized: ["immobilized","grabbed","restrained"].some(has),
+    prone: has("prone"),
+    grabbed: has("grabbed"),
+    restrained: has("restrained"),
+    blinded: has("blinded"),
+    confused: has("confused"),
+    sickened: has("sickened"),
+    frightened: conditionValue(get("frightened")),
   };
 }
 
@@ -166,7 +173,7 @@ export function applyCommand(previous, command, context) {
   const current = command.actor === turn.id;
   const isCurrent = current && entry.round === turn.round && turn.round >= ledger.newestRound;
   const kind = command.kind;
-  const operation = kind === "strike" || kind === "reload";
+  const operation = ["strike","reload","stand"].includes(kind);
   if (operation) requireRule(previous.operation?.status !== "pending",
     "Review the interrupted combat operation before starting another.");
   const payment = operation ? {
@@ -236,6 +243,7 @@ export function applyCommand(previous, command, context) {
     requireRule(event && !event.usedBy.includes(command.actor), "This trigger is stale or already used by this combatant.");
     requireRule(reactionIds.includes(command.reactionItem ?? command.item), "This combatant does not have the selected reaction.");
     if (kind === "strike") requireRule(!current, "Use a regular Strike on this combatant’s own turn.");
+    requireRule(!activityRestriction(conditions,"reaction"), activityRestriction(conditions,"reaction"));
     requireRule(entry.reaction && mayAct(entry, conditions), "This combatant cannot react right now.");
     entry.reaction = false;
     event.usedBy.push(command.actor);
@@ -268,10 +276,13 @@ export function applyCommand(previous, command, context) {
         syncStun(entry, conditions);
       }
     } else {
-      requireRule(["activity", "stride", "step", "strike", "attack-activity", "reload"].includes(kind), "Unknown action.");
+      requireRule(["activity", "stride", "step", "strike", "attack-activity", "reload","stand"].includes(kind), "Unknown action.");
       entry.movement = null;
       syncStun(entry, conditions);
       requireRule(mayAct(entry, conditions), "This combatant cannot act right now.");
+      const restriction = activityRestriction(conditions,kind);
+      requireRule(!restriction,restriction);
+      if (kind === "stand") requireRule(conditions.prone,"The combatant is not Prone.");
       const cost = ["activity", "attack-activity", "reload"].includes(kind) ? command.cost : 1;
       requireRule(costs.has(cost) && (kind !== "reload" || cost > 0), "Choose a free action or an activity costing one to three actions.");
       if (kind === "stride" || kind === "step") {
@@ -337,7 +348,7 @@ export function validateMovement(entry, { speed, anchor, conditions }, { cost, d
   const movement = entry?.movement;
   requireRule(movement && movement.anchor === anchor,
     "No matching movement activity. If the token changed unexpectedly, close the activity and check its position.");
-  requireRule(!conditions.immobilized && !conditions.incapacitated && speed !== null &&
+  requireRule(!activityRestriction(conditions,movement.kind) && !conditions.incapacitated && speed !== null &&
     speed >= (movement.kind === "step" ? 10 : 1), "This combatant cannot complete that movement.");
   requireRule(Number.isFinite(distance) && distance > 0 && Number.isFinite(cost) && cost > 0,
     "Foundry did not return a usable movement distance and cost.");

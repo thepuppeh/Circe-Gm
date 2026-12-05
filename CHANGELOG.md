@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.16
+
+- Bridge `10.1.0-dev.16`, Foundry module `9.13.0`.
+- Added **Conditions & Effects** for reading and editing native PF2e conditions and opening native effect sheets. Foundry owns values, suppression, dependencies, effect durations and expiration.
+- Circe checks active conditions before committing combat actions. She can use native Stand for a single removable Prone condition and pauses for the GM where timing or a condition’s source needs a ruling.
+- An exploration effect now loses its modifier on the world clock even when an unrelated combat tracker is running.
+- Quickened, Slowed and Stunned still use the existing action budget. Circe does not add numeric penalties on top of the ones PF2e already prepares.
+- Verified native turn-start, turn-end and round-end expiration, plus an exploration timer that survived a full restart.
+- Frightened reduction, Escape, Retch and tricky targeting or reaction timing still need the GM. Apply effects and configure their sources in the native Foundry sheet.
+
 ## v10.1.0-dev.15
 
 - Bridge `10.1.0-dev.15`, Foundry module `9.12.0`. This wraps up all six core Phase 4C combat milestones.

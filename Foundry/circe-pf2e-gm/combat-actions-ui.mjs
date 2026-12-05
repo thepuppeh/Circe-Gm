@@ -1,4 +1,6 @@
 import { encounterState, viewedEncounter } from "./combat.mjs";
+import { activityRestriction, canStand, conditionActive } from "./conditions.mjs";
+import { showConditions } from "./conditions-ui.mjs";
 import { cannotFight, resolutionBlocksActions, resolutionState } from "./encounter-resolution.mjs";
 import { bindEncounterResolution, markWithdrawing, offerSurrender, showResolution } from "./encounter-resolution-ui.mjs";
 import {
@@ -181,6 +183,11 @@ function combatOperation(id, kind, key, details = {}) {
       request.label = strike.action.label;
       request.target = target.uuid;
       request.targetName = target.name;
+    } else if (kind === "stand") {
+      if (!canStand(combatant.actor) || typeof game.pf2e.actions.get("stand")?.use !== "function") {
+        throw new Error("Open the native actor sheet to resolve the source of Prone.");
+      }
+      request.label = "Stand";
     } else {
       const prepared = preparedStrikes(combatant.actor).find(candidate => candidate.key === key);
       reload = reloadOptions(prepared, combatant.actor);
@@ -200,7 +207,16 @@ function combatOperation(id, kind, key, details = {}) {
     let issued = false;
     try {
       if (!isCurrent() || (automatic && !tacticalContext())) throw new Error("The turn or automation mode changed before execution.");
-      if (kind === "reload") {
+      const current = getContext(combat,id);
+      const restriction = activityRestriction(current.conditions,kind);
+      if (restriction || current.conditions.incapacitated) throw new Error(restriction || "This combatant cannot act right now.");
+      if (kind === "stand") {
+        if (!canStand(combatant.actor)) throw new Error("The native Prone condition changed before Stand.");
+        issued = true;
+        await game.pf2e.actions.get("stand").use({actors:[combatant.actor]});
+        if (conditionActive(combatant.actor,"prone")) throw new Error("Foundry did not clear Prone. Review its source.");
+        await finish("complete",{summary:"Stood up"});
+      } else if (kind === "reload") {
         const fresh = reloadOptions(preparedStrikes(combatant.actor).find(candidate => candidate.key === key), combatant.actor);
         const ammo = fresh?.choices.find(item => item.id === supply.id);
         if (!fresh?.hands || !ammo || fresh.loaded >= fresh.capacity || fresh.cost !== reload.cost) {
@@ -271,6 +287,8 @@ function strikeControls(combat, ledger, context, id, editable, active, canAct) {
   node("strong", `Strikes · ${attacks} attack${attacks === 1 ? "" : "s"} this turn`, controls);
   const target = currentTarget();
   node("p", target ? `Target · ${target.name}` : "Target one token on the canvas.", panel);
+  const penalty = activityRestriction(context.conditions,"strike");
+  if (penalty) node("p",penalty,panel);
   if (operation) {
     const result = degrees[operation.degree];
     const damage = Number.isFinite(operation.rolled)
@@ -298,7 +316,7 @@ function strikeControls(combat, ledger, context, id, editable, active, canAct) {
   const entry = ledger.entries[id];
   const quickened = entry?.extra && ["any", "strike"].includes(ledger.quickened[id]);
   button(controls, "Strike · 1 action", () => combatOperation(id, "strike", picked.value),
-    available && canAct && Boolean(target) && (entry.normal > 0 || quickened));
+    available && canAct && !penalty && Boolean(target) && (entry.normal > 0 || quickened));
   if (canAct) {
     const line = row();
     const cost = select(line, "Already resolved attack activity cost", [[1, "1 action"], [2, "2 actions"], [3, "3 actions"], [0, "Free"]]);
@@ -311,7 +329,7 @@ function strikeControls(combat, ledger, context, id, editable, active, canAct) {
     const ammo = select(line, "Reload ammunition", reload.choices.map(item => [item.id, `${item.name} (${item.quantity})`]));
     button(line, `Reload · ${reload.cost} action${reload.cost === 1 ? "" : "s"}`,
       () => combatOperation(id, "reload", picked.value, { ammo: ammo.value }),
-      available && reload.hands && Boolean(ammo.value) && entry.normal >= reload.cost);
+      available && !activityRestriction(context.conditions,"reload") && reload.hands && Boolean(ammo.value) && entry.normal >= reload.cost);
   }
   const reaction = !active && reactiveStrike(context.combatant);
   const triggers = ledger.events.filter(event => event.sequence === ledger.sequence && !event.usedBy.includes(id));
@@ -518,6 +536,8 @@ function describeOption(option) {
   if (option.kind === "reload") return "Reload " + option.label;
   if (option.kind === "end") return "End turn";
   if (option.kind === "surrender") return "Offer terms of surrender";
+  if (option.kind === "stand") return "Stand";
+  if (option.kind === "adjudicate") return option.label;
   if (option.kind === "review") return "Reconcile the interrupted NPC activity";
   return (option.kind === "step" ? "Step" : "Stride") + " · " + option.distance + " ft";
 }
@@ -586,6 +606,10 @@ async function considerTactics() {
       return;
     }
     const option = chooseTactic(state);
+    if (option.kind === "adjudicate") {
+      await askGMIntervention(state,"unsupported",option,option.reason);
+      return;
+    }
     if (context.token.object?.isAnimating) return scheduleTactics();
     const window = ledger.reactionWindow;
     const fingerprint = reactionFingerprint(option,context,ledger.entries[turn.id]);
@@ -688,7 +712,7 @@ async function executeTactic(state, option, approved = false) {
       await finishTacticalTurn(state);
     } else if (option.kind === "surrender") {
       await offerSurrender(combat,[turn.id],"They offer to stop fighting if spared.");
-    } else if (option.kind === "strike" || option.kind === "reload") {
+    } else if (["strike","reload","stand"].includes(option.kind)) {
       const before = read(combat).operation?.id;
       await combatOperation(turn.id,option.kind,option.key,{tactical:true,target:option.target,ammo:option.ammo,tacticKey:option.id});
       const operation = read(combat)?.operation;
@@ -977,9 +1001,10 @@ function render() {
   const id = selection;
   const entry = ledger.entries[id];
   const context = getContext(combat, id);
+  button(panel,"Conditions & Effects",()=>showConditions(context.combatant.actor));
   const active = editable && id === turn.id && entry?.round === turn.round && turn.round >= ledger.newestRound;
   const canAct = active && mayAct(entry, context.conditions);
-  const reaction = entry?.reaction ? (mayAct(entry, context.conditions) ? "available" : "blocked by condition") : "unavailable";
+  const reaction = entry?.reaction ? (mayAct(entry, context.conditions) && !activityRestriction(context.conditions,"reaction") ? "available" : "blocked by condition") : "unavailable";
   node("p", `Round ${turn.round} \u00b7 ${turn.id === id ? "Current turn" : "Off turn"} \u00b7 Reaction ${reaction}`, panel);
   node("p", entry ? `Actions ${remaining(entry)} left of ${entry.budget} \u00b7 ${entry.spent} spent \u00b7 ${entry.lost} lost \u00b7 ${entry.expired} expired` :
     "This combatant has yet to start a turn.", panel);
@@ -1005,7 +1030,16 @@ function render() {
   const movement = row();
   const trustedGrid = measuredScene(context.token?.parent);
   for (const [kind, label] of [["stride", "Stride"], ["step", "Step"]]) {
-    button(movement, label, () => command(kind, id), canAct && trustedGrid);
+    button(movement, label, () => command(kind, id), canAct && trustedGrid && !activityRestriction(context.conditions,kind));
+  }
+  if (context.conditions.prone) button(movement,"Stand · 1 action",()=>{
+    if (reactiveThreats(combat,context,ledger,canvas,{kind:"stand"}).length) {
+      return notify("Resolve any Reactive Strike and Stand in PF2e, then record the action.");
+    }
+    return combatOperation(id,"stand");
+  }, canAct && entry.normal>0 && canStand(context.combatant.actor) && !activityRestriction(context.conditions,"stand"));
+  if (context.conditions.grabbed || context.conditions.restrained || context.conditions.sickened) {
+    node("p","Resolve Escape against its actual source or Retch against the effect’s save DC in PF2e. Record only the action you took.",panel);
   }
   button(movement, "End movement", () => command("end-movement", id), active && Boolean(entry?.movement));
   if (!trustedGrid) node("p", "Stride and Step require a combat token on a scene measured in feet.", panel);
@@ -1144,6 +1178,9 @@ for (const hook of ["createItem", "updateItem", "deleteItem"]) {
   });
 }
 Hooks.on("updateActor", actorUpdated);
+Hooks.on("pf2e.startTurn",(combatant,combat)=>{
+  if (combat===viewedEncounter(game)) actorUpdated(combatant.actor);
+});
 Hooks.on("updateUser", (user,changes,_options,userId)=>{
   const path="flags." + MODULE + ".reactionAnswer";
   if (writer() && user.id===userId && (foundry.utils.hasProperty(changes,path) || Object.hasOwn(changes,path))) {

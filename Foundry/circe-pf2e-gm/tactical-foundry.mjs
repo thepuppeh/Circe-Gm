@@ -4,6 +4,7 @@ import { actorConditions, mayAct, reactionItems, validateMovement } from "./comb
 import { behavior, moraleState, rankOptions } from "./tactical-npc.mjs";
 import { cachedCreatureTactics } from "./creature-profiles.mjs";
 import { cannotFight, resolutionState } from "./encounter-resolution.mjs";
+import { activityRestriction, canStand } from "./conditions.mjs";
 
 const hiddenConditions = ["hidden", "undetected", "unnoticed", "concealed"];
 const steps = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
@@ -126,8 +127,11 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   const {combatant, token, conditions, speed} = context;
   const entry = ledger.entries[combatant.id];
   if (!entry || !token?.object || token.object.isAnimating || entry.round !== context.turn?.round || !mayAct(entry,conditions)) return [];
+  const help = (kind,label,reason) => [{kind:"adjudicate",id:"condition:"+kind,label,reason,score:100}];
+  if (conditions.confused) return help("confused","Adjudicate Confused",activityRestriction(conditions,"strike"));
+  if (conditions.blinded) return help("blinded","Adjudicate Blinded",activityRestriction(conditions,"strike"));
+  if (conditions.restrained) return help("restrained","Resolve Escape","Restrained prevents ordinary attacks and movement. Confirm the source and use the native Escape activity.");
   const {foes,allies} = foesAndAllies(combat,combatant,canvas);
-  if (!foes.length) return [];
   const actor = combatant.actor;
   const lore = profile === "native" ? cachedCreatureTactics(actor)?.profile : null;
   const policy = ledger.quickened[combatant.id];
@@ -152,7 +156,7 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   const threatened = nearest <= 5;
   for (const strike of strikes) {
     const variant = strikeVariant(strike,entry.attacks ?? 0).variant;
-    if (canPay("strike") && variant) for (const target of foes) {
+    if (canPay("strike") && variant && !activityRestriction(conditions,"strike")) for (const target of foes) {
       try {
         const checked = prepareStrike({combat, combatant, target, key:strike.key,
           count:entry.attacks ?? 0, scene:canvas.scene});
@@ -168,15 +172,15 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
       }
     }
     const supply = reloadOptions(strike,actor);
-    if (supply?.hands && supply.choices.length && !supply.loaded && entry.normal >= supply.cost &&
+    if (!activityRestriction(conditions,"reload") && supply?.hands && supply.choices.length && !supply.loaded && entry.normal >= supply.cost &&
         foes.some((_,i)=>distances[i] <= strike.item.range?.max)) {
       options.push({kind:"reload", id:"reload:"+strike.key, key:strike.key, ammo:supply.choices[0].id,
         label:supply.item.name, cost:supply.cost, threatened});
     }
   }
-  const mayStep = canPay("step") && speed >= 10;
-  const mayStride = canPay("stride") && speed > 0;
-  if ((mayStep || mayStride) && !conditions.immobilized && canvas.scene.grid.isSquare) {
+  const mayStep = canPay("step") && speed >= 10 && !activityRestriction(conditions,"step");
+  const mayStride = canPay("stride") && speed > 0 && !activityRestriction(conditions,"stride");
+  if (foes.length && (mayStep || mayStride) && canvas.scene.grid.isSquare) {
     const desiredRange = {far:40,mixed:25,close:15}[lore?.distance] ?? 25;
     const effectiveRange = usableRanged.length
       ? Math.max(10, Math.min(desiredRange, ...usableRanged.map(s => s.item.range.increment ?? desiredRange))) : meleeReach || 5;
@@ -199,7 +203,7 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   }
   const hp=actor.system.attributes.hp;
   const health=hp?.max>0 ? hp.value/hp.max : 1;
-  const frightened=actor.getCondition?.("frightened")?.value ?? 0;
+  const frightened=conditions.frightened ?? 0;
   const fearless=Boolean(actor.traits?.has("mindless") || actor.system.attributes.immunities?.some(item=>item.type==="frightened"));
   const casualties=Array.from(combat.combatants).filter(member=>
     member !== combatant && !member.hidden && member.token?.object && !member.token.hidden &&
@@ -216,6 +220,13 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   const ranked = rankOptions(options,preference,{
     hp:health, frightened, actions:entry.normal+entry.extra, lore, morale, fearless,
   });
+  if (conditions.prone && entry.normal>0 && !activityRestriction(conditions,"stand")) {
+    if (!canStand(actor)) return help("prone","Review the source of Prone","This condition is granted or has multiple sources. Use the native sheet to resolve it.");
+    ranked.unshift({kind:"stand",id:"stand",score:85,cost:1});
+  }
+  if (!ranked.length && foes.length && conditions.grabbed) {
+    return help("grabbed","Review Escape or Reload","Check the actual grab source and any required flat check in PF2e.");
+  }
   const capableOfNegotiating = (lore?.intelligence ?? actor.system.abilities?.int?.mod ?? -4) > -4 &&
     actor.alliance === "opposition" && !combatant.hidden && !token.hidden;
   if (capableOfNegotiating && morale.retreat && morale.resolve < .22 && !fearless &&
@@ -228,7 +239,7 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
 }
 
 export function reactiveThreats(combat, context, ledger, canvas, option) {
-  if (!(option.kind === "stride" || option.kind === "reload" || (option.kind === "strike" && option.ranged))) return [];
+  if (!(option.kind === "stride" || option.kind === "stand" || option.kind === "reload" || (option.kind === "strike" && option.ranged))) return [];
   const {token, combatant} = context;
   const threats=[];
   const resolution=resolutionState(combat);
@@ -238,7 +249,7 @@ export function reactiveThreats(combat, context, ledger, canvas, option) {
     if (!entry?.reaction || !other?.object || other.hidden || foe.hidden || cannotFight(foe,resolution) ||
         !foe.actor || foe.actor.isDead || foe.actor.alliance === combatant.actor.alliance ||
         !["party","opposition"].includes(foe.actor.alliance) || other.level !== token.level ||
-        other.elevation !== token.elevation || !mayAct(entry,actorConditions(foe.actor)) ||
+        other.elevation !== token.elevation || !mayAct(entry,actorConditions(foe.actor)) || activityRestriction(actorConditions(foe.actor),"reaction") ||
         !reactionItems(foe.actor).some(item=>["reactive-strike","attack-of-opportunity"].includes(item.slug))) continue;
     const reach = Math.max(0,...preparedStrikes(foe.actor).filter(strike=>!strike.item.isRanged)
       .map(strike=>foe.actor.getReach({action:"attack",weapon:strike.item})));

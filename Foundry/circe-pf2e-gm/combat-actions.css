@@ -36,3 +36,5 @@
   margin-bottom: .35rem;
 }
 .circe-encounter-resolution input[type="number"] { width: 4rem; }
+
+.circe-condition-panel { left:auto; right:min(21rem, 10vw); width:min(440px, calc(100vw - 3rem)); }

@@ -125,3 +125,9 @@ Native escape boundaries, pursuit across scenes, custody changes, treating dying
 | 4C.4 | NPC tactics and whole turns | Pursuit beyond visible routes and unsupported abilities |
 | 4C.5 | Lore profiles, morale and player reaction prompts | Reaction openings later along a path. Restarting with an open prompt on a separate player client remains unverified. |
 | 4C.6 | Encounter outcomes, rewards and consequences | Escape and custody rulings, advanced recovery, coins and complex loot. A separate non-GM surrender response remains unverified. |
+
+## Conditions, durations and effects
+
+Open **Circe Conditions & Effects** in Token Controls or choose **Conditions & Effects** in the combat panel. The panel reads native conditions, including suppressed and source-managed entries, and shows effect duration and expiry from Foundry's clock. The active GM can apply, increase, reduce or remove editable conditions through the panel. Apply installed compendium effects by dragging them onto the native actor sheet. Open an effect from Circe to review its duration and source on the native effect sheet. PF2e's expiration and deletion settings still apply. If the world clock advances with another encounter running, Circe asks PF2e to prepare affected actors outside combat again. Combat turn boundaries still run through PF2e. Use **Reduce frightened** at the end of the affected turn when its source allows the reduction. Circe does not add a second automatic reduction.
+
+Try Prone, Grabbed, Restrained and Immobilized before Stride or Step. With a single removable Prone condition, **Stand** spends one action and uses the native action. When Stand would trigger a reaction during automated NPC play, the existing reaction flow runs first. Resolve Escape from its actual source, Retch against the original effect DC, and hidden targeting or Confused behaviour through GM adjudication. This checkpoint does not implement dying or recovery automation.

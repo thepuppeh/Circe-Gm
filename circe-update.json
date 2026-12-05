@@ -44,6 +44,8 @@
       "combat-actions.mjs",
       "combat-strikes.mjs",
       "combat.mjs",
+      "conditions.mjs",
+      "conditions-ui.mjs",
       "creature-profiles.mjs",
       "currency.mjs",
       "encounter-resolution.mjs",
