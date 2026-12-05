@@ -78,7 +78,8 @@ export function rankOptions(options, profile, {hp, frightened, actions, lore, mo
       if (kind === "step" && threatened) score += 9;
       score -= option.travelCost * .2;
     } else continue;
-    if (score > 0) scored.push({...option, score});
+    if (score > 0) scored.push({...option, score,
+      ...(retreat && ["stride","step"].includes(kind) && safety >= 5 ? {withdrawing:true} : {})});
   }
   return scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
 }

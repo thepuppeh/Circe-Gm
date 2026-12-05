@@ -11,7 +11,7 @@ import * as combat from "../Foundry/circe-pf2e-gm/combat.mjs";
 import { requestGMIntervention } from "../Foundry/circe-pf2e-gm/gm-intervention.mjs";
 
 const source = readFileSync(new URL("../Foundry/circe-pf2e-gm/circe-gm.mjs", import.meta.url), "utf8")
-    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock|combat|gm-intervention)\.mjs";\r?\n/gm, "");
+    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock|combat|gm-intervention|encounter-resolution-ui)\.mjs";\r?\n/gm, "");
 const actor = {getFlag: () => [], setFlag: async () => {}};
 
 function fixture(enabled=true, saved=new Map()) {
@@ -20,7 +20,7 @@ function fixture(enabled=true, saved=new Map()) {
     const settings = new Map();
     let ready;
     const context = vm.createContext({
-        ...inventory, ...currency, ...stock, ...shop, ...combat, requestGMIntervention,
+        ...inventory, ...currency, ...stock, ...shop, ...combat, requestGMIntervention, bindEncounterResolution:()=>{},
         game: {world: {id:"test"}, user: {id:"gm"}, users: {activeGM:{id:"gm"}},
             settings: {get: (_module, key) => key === "automaticArtwork" ? enabled :
                 saved.get(key) ?? settings.get(key)?.default,

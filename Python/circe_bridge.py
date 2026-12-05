@@ -45,7 +45,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.14"
+BRIDGE_VERSION = "10.1.0-dev.15"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -2190,6 +2190,25 @@ class TesterHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError, KeyError) as error:
                 result = {"error": str(error)}
             return self.send_result(result)
+        if data.get("action") in {"encounter-resolve", "encounter-history", "encounter-reward"}:
+            from encounter_resolution import identifier
+            try:
+                if MEMORY is None or data.get("gmControl") is not True:
+                    raise ValueError("Only the active Foundry GM can manage encounter outcomes.")
+                campaign = identifier(data.get("campaign"))
+                if data["action"] == "encounter-resolve":
+                    answer = {"record": MEMORY.encounters.save(campaign, data.get("record"))}
+                elif data["action"] == "encounter-history":
+                    scene = identifier(data.get("scene"))
+                    if data.get("id") is not None:
+                        answer = {"record": MEMORY.encounters.get(campaign, scene, identifier(data["id"]))}
+                    else:
+                        answer = {"records": MEMORY.encounters.recent(campaign, scene)}
+                else:
+                    answer = {"reward": MEMORY.encounters.reward(campaign, data)}
+            except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+                answer = {"error": str(error)}
+            return self.send_result(answer)
         if data.get("action") == "creature-tactics":
             if not self.server.profile_lock.acquire(blocking=False):
                 return self.send_result({"origin":"fallback","reason":"Another creature profile is being prepared."})

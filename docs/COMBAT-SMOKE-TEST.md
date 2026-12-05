@@ -90,11 +90,11 @@ Both wounded cautious NPCs moved farther from the danger and ended their turns w
 ## Creature profiles, morale and player reactions
 
 1. As the active GM, select an NPC token and use **Prepare selected creature profiles** in Token Controls before starting the encounter. An NPC assigned **Use NPC intelligence** can also prepare a profile in the background. The bridge checks the linked compendium Actor’s public description, or the public notes of a custom Actor, and matches relevant local PDF passages. It saves the result by campaign, creature source, source content and planner model. The panel lists the citations separately from the inferred preferences. When Ollama or matching lore is unavailable, the deterministic profile remains available.
-2. Select a different combat profile to override the creature’s inferred preferences. **Remember individual profile** saves that individual choice on the GM client across encounters. Inferred preferences influence target selection and engagement distance. Visible casualties, wounded allies, leaders and numerical pressure influence resolve. Compare a pack-oriented creature with a mindless creature and a cautious individual. Surrender and encounter resolution are planned for Phase 4C.6.
+2. Select a different combat profile to override the creature’s inferred preferences. **Remember individual profile** saves that individual choice on the GM client across encounters. Inferred preferences influence target selection and engagement distance. Visible casualties, wounded allies, leaders and numerical pressure influence resolve. Compare a pack-oriented creature with a mindless creature and a cautious individual. See the encounter resolution walkthrough below for Phase 4C.6.
 3. On the player client, open **Pause for Reaction** in Token Controls, or use its toggle in **Circe Combat Actions**. Use a character with the native **Reactive Strike** feat and a ready melee Strike. Let that character take a turn, then have an opted-in foe start a qualifying activity within reach. The NPC must wait before starting. Use **Pass reaction** and check the reaction remains available. On a new turn, choose **Use Reactive Strike** and check that native PF2e rolls once at zero MAP before the NPC resumes. A critical hit disrupts a qualifying reload and spends the NPC’s action without loading ammunition.
 4. Switch the toggle off and repeat. The NPC should continue without spending the player’s reaction. Switch it back on and restart Foundry while a reaction is offered. The same offer should return with the action held. If a native reaction had already been issued at shutdown, review the encounter journal before taking over. Circe never automatically rerolls an uncertain operation.
 
-Player prompts cover Reactive Strike openings at the start of a Stride, ranged Strike or standard reload. A possible opportunity later along a movement path goes to the GM before the movement starts. Resolve other reaction effects at the table using the existing native controls. Encounter resolution is scheduled for Phase 4C.6.
+Player prompts cover Reactive Strike openings at the start of a Stride, ranged Strike or standard reload. A possible opportunity later along a movement path goes to the GM before the movement starts. Resolve other reaction effects at the table using the existing native controls.
 
 ### GM intervention
 
@@ -103,3 +103,25 @@ When combat automation cannot safely continue, the Circe Combat Actions panel ex
 In Smoke-test, a separate non-GM owner passed a reload opening, then used Reactive Strike against a later reload. A deliberate native critical hit spent the reload action and left both the chamber and ammunition stock unchanged. Disabling the toggle let the next reload proceed without spending a reaction. GM Take Over preserved a reserved Stride. Ending the movement and choosing Resume returned automation to the current native turn and then handed control back to the player.
 
 Two lore profiles generated through the local Ollama bridge were replayed for three native rounds each. After the same visible losses, the pack hunter retreated from 5 to 50 feet away and ended its next turn without repeating the movement. The guarding creature held its position and used its existing PF2e Strikes. Additional bridge tests covered unseen retreat descriptions, PDF-only lore, cache reuse, and deterministic fallback with no source.
+
+## Encounter resolution
+
+1. Open **Circe Encounter Resolution** in Token Controls or from **Circe Combat Actions**. Use **Participants and dispositions** to inspect the Foundry roster and condition states. Withdrawing opponents stay in the fight. Record **Escape confirmed** only after they reach an exit or the table agrees they escaped. Use the same control to record captured combatants.
+2. Select one or more visible opponents and **Offer surrender**. A connected player controlling a party character can accept or reject the offer. If the GM is playing the character, use the same buttons to record that choice. A desperate creature can offer to surrender when morale breaks and it has no useful escape path. Use ordinary roleplay to negotiate terms, then record the agreed ceasefire or surrender.
+3. Choose the outcome and **Conclude encounter**. Victory and defeat check the native combatants first. A PC can be defeated while unconscious, and the campaign remains available. Private terms stay in the GM record unless **Share terms with the campaign** is checked.
+4. To use XP, set **Encounter advancement** to **PF2e XP** in Foundry module settings. Mark the objective overcome only when the party actually overcame it. Once the encounter closes, choose **Award XP**. Reopening the rewards and pressing the button again checks the same receipts. The module leaves level changes to the GM.
+5. Under **Load encounter rewards**, expand the appropriate encounter and **Inspect possessions**. Set a quantity and transfer an available non-currency item to the bound PC. The active GM must confirm the transfer. Combatants recover their own possessions if the party leaves them behind. Coins, complicated equipment and containers can be adjudicated from the native sheets.
+6. If the bridge goes offline during **Conclude encounter**, leave the pending record in place. Restore the bridge and use **Resume** after checking the native tracker. **Take Over** keeps the pause in place. **Skip** sets the interrupted automation aside while keeping the saved receipt available for a later review. The tracker closes only when Circe can verify the saved conclusion.
+
+Native escape boundaries, pursuit across scenes, custody changes, treating dying companions and awarding milestone levels are GM decisions. A native tracker closure outside the resolution panel is recorded as interrupted when the bridge is available. Conclude through Circe for a recoverable record when the bridge is down.
+
+### Phase 4C status
+
+| Complete | Core milestone | Still handled by the GM |
+| --- | --- | --- |
+| 4C.1 | Encounters, initiative and turn order | Unusual encounter setup and initiative rulings |
+| 4C.2 | Action budgets, movement and reactions | Unsupported terrain or movement and unhandled reaction effects |
+| 4C.3 | Strikes, targeting, MAP, ammunition and basic damage | Complex visibility, cover and unusual weapon effects |
+| 4C.4 | NPC tactics and whole turns | Pursuit beyond visible routes and unsupported abilities |
+| 4C.5 | Lore profiles, morale and player reaction prompts | Reaction openings later along a path. Restarting with an open prompt on a separate player client remains unverified. |
+| 4C.6 | Encounter outcomes, rewards and consequences | Escape and custody rulings, advanced recovery, coins and complex loot. A separate non-GM surrender response remains unverified. |

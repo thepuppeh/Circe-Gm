@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { requestGMIntervention } from "./gm-intervention.mjs";
+import { bindEncounterResolution } from "./encounter-resolution-ui.mjs";
 import {executeInventory, inventoryReceipt, inventorySnapshot, parseInventoryCommand, planInventory} from "./inventory.mjs";
 import {formatCurrency, merchandisePrice} from "./currency.mjs";
 import {merchantWindowClass} from "./merchant-window.mjs";
@@ -7,7 +8,7 @@ import {eligibleMerchandise} from "./merchant-stock.mjs";
 import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.11.0";
+const MODULE_VERSION = "9.12.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -884,9 +885,9 @@ async function postInventoryReceipt(url, campaign, actor, id, entry, traceParent
     return `Foundry confirmed the transaction. To sync the campaign record, use (receipt ${id}).`;
 }
 
-async function runInventoryCommand(url, campaign, actor, command, traceParent) {
+async function runInventoryCommand(url, campaign, actor, command, traceParent, encounterLoot) {
     try {
-        const receipt = await applyInventoryCommand(url,campaign,actor,command,traceParent);
+        const receipt = await applyInventoryCommand(url,campaign,actor,command,traceParent,encounterLoot);
         reportNativeOutcome(url,campaign,actor,traceParent,command.kind,
             typeof receipt === "string" ? `Foundry verified receipt ${receipt}` : "No verified receipt was returned.");
         return receipt;
@@ -919,7 +920,7 @@ async function reconcileInventoryWrite(url, campaign, actor, id) {
     }
 }
 
-async function applyInventoryCommand(url, campaign, actor, command, traceParent) {
+async function applyInventoryCommand(url, campaign, actor, command, traceParent, encounterLoot) {
     if (game.user.id !== game.users.activeGM?.id || !actor.isOwner) throw new Error("The active GM must confirm inventory changes.");
     const {kind, fields} = command;
     const combatBefore = combatView(actor);
@@ -943,7 +944,7 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent)
     }
     const interrupted = Object.keys(journal).find(id => ["pending", "review"].includes(journal[id].state));
     if (interrupted) throw new Error(`Reconcile Foundry inventory first, then use (inventory-resolve ${interrupted}).`);
-    const plan = planInventory(actor, command, game.actors.contents);
+    const plan = planInventory(actor, command, game.actors.contents,encounterLoot);
     const before = inventorySnapshot(plan);
     const receipt = inventoryReceipt(plan);
     if (command.expectedPrice !== undefined && receipt.price_cp !== command.expectedPrice) {
@@ -957,7 +958,7 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent)
         content:`<p>${escapeChat(details)}</p>`, rejectClose:false})) return say("The inventory action was declined.", actor);
     if (command.authorize) await command.authorize();
     if (encounterChanged(combatBefore, actor)) throw new Error("The Foundry encounter changed. Review the action again.");
-    const refreshed = planInventory(actor, command, game.actors.contents);
+    const refreshed = planInventory(actor, command, game.actors.contents,encounterLoot);
     if (JSON.stringify(inventoryReceipt(refreshed)) !== JSON.stringify(receipt) || refreshed.item.id !== plan.item.id
         || refreshed.source.uuid !== plan.source.uuid || refreshed.target?.uuid !== plan.target?.uuid) {
         throw new Error("Inventory or price changed. Review a new quote.");
@@ -987,6 +988,15 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent)
     if (entry.state === "review") return reviewInventoryWrite(url,campaign,actor,id,item);
     return say("Foundry did not complete the inventory action. Review the sheet and try again.",actor);
 }
+
+bindEncounterResolution({loot:(source,item,qty,authorized)=>{
+    const actor = getActiveActor();
+    if (!actor || !authorized(actor)) throw Error("Bind an encounter participant and verify the source is still available.");
+    return runInventoryCommand("http://127.0.0.1:38765/tester",game.world.id,actor,
+        {kind:"loot",fields:[item,source.id,qty],authorize:()=>{
+            if (!authorized(actor)) throw Error("The encounter loot is no longer available.");
+        }},undefined,source);
+}});
 
 async function reportLiveInventory(actor) {
     const items = actor.items.contents.filter(item => item.isOfType("physical") && !item.isCurrency && item.quantity > 0);

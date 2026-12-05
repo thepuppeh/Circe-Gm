@@ -1,4 +1,6 @@
 import { encounterState, viewedEncounter } from "./combat.mjs";
+import { cannotFight, resolutionBlocksActions, resolutionState } from "./encounter-resolution.mjs";
+import { bindEncounterResolution, markWithdrawing, offerSurrender, showResolution } from "./encounter-resolution-ui.mjs";
 import {
   ACTION_FLAG, actorConditions, applyCommand, encounterTurn, finishOperation, landSpeed, mayAct, newLedger,
   observeTurn, readLedger, reactionItems, remaining, syncStun, tokenAnchor, validateMovement,
@@ -58,12 +60,16 @@ function update(combat, ledger) {
   return combat.setFlag(MODULE, ACTION_FLAG, JSON.stringify(ledger));
 }
 
+bindEncounterResolution({ledger:read,moving:()=>tacticalBusy || queued>0 || pendingMoves.size>0});
+
 function getContext(combat, id) {
   const combatant = combat.combatants.get(id);
   const token = combatant?.token;
+  const conditions = actorConditions(combatant?.actor);
+  if (cannotFight(combatant,resolutionState(combat))) conditions.incapacitated=true;
   return {
     turn: encounterTurn(combat), combatant, token, anchor: tokenAnchor(token),
-    conditions: actorConditions(combatant?.actor), speed: landSpeed(combatant?.actor),
+    conditions, speed: landSpeed(combatant?.actor),
     reactionIds: reactionItems(combatant?.actor).map(item => item.id),
   };
 }
@@ -97,6 +103,8 @@ function command(kind, id, fields = {}, observation) {
     if (viewedEncounter(game) !== combat || !read(combat)) throw new Error("The encounter changed.");
     const context = getContext(combat, id);
     if (!context.combatant) throw new Error("That combatant is no longer in the encounter.");
+    const resolution = resolutionState(combat);
+    if (resolutionBlocksActions(resolution)) throw Error("Resolve the pending encounter decision first.");
     const ledger = read(combat);
     const next = applyCommand(ledger, request, { ...context, observation });
     if (next !== ledger) await update(combat, next);
@@ -123,6 +131,12 @@ function combatOperation(id, kind, key, details = {}) {
   const automatic = details.tactical;
   const interrupt = details.window;
   const target = kind === "strike" ? (automatic || interrupt ? details.target : currentTarget()) : null;
+  const resolution = resolutionState(combat);
+  if (resolutionBlocksActions(resolution)) return notify("Resolve the pending encounter decision first.");
+  const targetMember = target && Array.from(combat?.combatants ?? []).find(member=>member.token?.uuid===target.uuid);
+  if (["escaped","surrendered","captured"].includes(resolution.dispositions?.[targetMember?.id])) {
+    return notify("That combatant is no longer fighting. Reopen their disposition in the resolution panel first.");
+  }
   const targetMatches = () => automatic || interrupt ? target?.parent?.tokens.get(target.id) === target :
     currentTarget()?.uuid === target?.uuid;
   if (!writer() || (queued && !interrupt) || pendingMoves.size || !stampedTurn || !initial) return;
@@ -474,8 +488,9 @@ function tacticalContext() {
   const ledger = read(combat);
   const turn = encounterTurn(combat);
   const profile = ledger?.tactics?.profiles[turn?.id];
+  const resolution = resolutionState(combat);
   const combatant = turn && combat.combatants.get(turn.id);
-  if (!writer() || tacticalHold || game.paused || !measuredScene(canvas.scene) || !canvas.ready ||
+  if (!writer() || resolution.offer || resolution.pending || resolution.final || tacticalHold || game.paused || !measuredScene(canvas.scene) || !canvas.ready ||
       !turn || ledger?.turn?.key !== turn.key || turn.round < ledger.newestRound ||
       !ledger.tactics || ledger.tactics.mode === "manual" || ledger.tactics.paused || ledger.intervention?.current ||
       combatant?.token?.parent !== canvas.scene || !npcEligible(combatant,profile)) return null;
@@ -502,6 +517,7 @@ function describeOption(option) {
   if (option.kind === "strike") return option.label + " against " + option.target.name;
   if (option.kind === "reload") return "Reload " + option.label;
   if (option.kind === "end") return "End turn";
+  if (option.kind === "surrender") return "Offer terms of surrender";
   if (option.kind === "review") return "Reconcile the interrupted NPC activity";
   return (option.kind === "step" ? "Step" : "Stride") + " · " + option.distance + " ft";
 }
@@ -509,7 +525,10 @@ function describeOption(option) {
 function chooseTactic(state) {
   const options = availableTactics(state);
   tacticalReasoning = options.slice(0,5).map(option=>describeOption(option) + " · " + option.score.toFixed(1));
-  return options[0] ?? {id:"end",kind:"end"};
+  const {combat,context} = state;
+  const record=resolutionState(combat);
+  if (!record.rejected?.includes(context.combatant.id) && options[0]?.kind === "surrender") return options[0];
+  return options.find(option=>option.kind!=="surrender") ?? {id:"end",kind:"end"};
 }
 
 function availableTactics({combat,context,ledger,profile}) {
@@ -667,6 +686,8 @@ async function executeTactic(state, option, approved = false) {
     if (!approved && availableReactions(state,option).manual) return;
     if (option.kind === "end") {
       await finishTacticalTurn(state);
+    } else if (option.kind === "surrender") {
+      await offerSurrender(combat,[turn.id],"They offer to stop fighting if spared.");
     } else if (option.kind === "strike" || option.kind === "reload") {
       const before = read(combat).operation?.id;
       await combatOperation(turn.id,option.kind,option.key,{tactical:true,target:option.target,ammo:option.ammo,tacticKey:option.id});
@@ -698,6 +719,7 @@ async function executeTactic(state, option, approved = false) {
           read(combat)?.entries[turn.id]?.tacticalLog?.length !== visits+1) {
         throw new Error("Foundry did not verify the NPC’s planned movement. Review its position before resuming.");
       }
+      if (option.withdrawing) await markWithdrawing(combat,turn.id);
     }
   } catch (error) {
     await askGMIntervention(state,nativeAttempt ? "unverified" : "temporary",option,nativeAttempt ?
@@ -799,6 +821,8 @@ function blocking(message) {
 function beforeMove(document, movement) {
   const { combat, ledger, combatant } = forToken(document);
   if (!combatant) return;
+  const resolution=resolutionState(combat);
+  if (resolutionBlocksActions(resolution)) return blocking("Resolve the pending encounter decision before moving tokens.");
   if (!writer()) return blocking("Ask the active GM to move this combat token in Circe's combat panel.");
   if (pendingMoves.has(document.uuid) || queued) return blocking("A combat update is pending. Try again in a moment.");
   try {
@@ -907,6 +931,7 @@ function render() {
   const header = row();
   node("strong", "Circe Combat Actions", header);
   button(header, "Close", () => { panel.remove(); panel = null; });
+  button(header, "Encounter resolution",showResolution);
   const combat = viewedEncounter(game);
   const turn = encounterTurn(combat);
   if (!turn) {
@@ -937,7 +962,9 @@ function render() {
     return;
   }
 
-  const editable = writer() && !queued && !pendingMoves.size && ledger.turn?.key === turn.key;
+  const resolution=resolutionState(combat);
+  const editable = writer() && !queued && !pendingMoves.size && ledger.turn?.key === turn.key &&
+    !resolutionBlocksActions(resolution);
   const visible = Array.from(combat.combatants).filter(actor => writer() || actor.actor?.isOwner);
   if (!visible.length) {
     node("p", "You have no controlled combatant in this encounter.", panel);
@@ -1048,6 +1075,10 @@ Hooks.on("getSceneControlButtons", controls => {
       for (const token of canvas.tokens.controlled) if (token.actor?.type==="npc") await refreshCreature(token.actor);
     },
   };
+  tools.circeEncounterResolution = {
+    name:"circeEncounterResolution",title:"Circe Encounter Resolution",icon:"fa-solid fa-flag",
+    order:100,button:true,onChange:showResolution,
+  };
   tools.circeCombatActions = {
     name: "circeCombatActions", title: "Circe Combat Actions", icon: "fa-solid fa-hourglass-half",
     order: 99, button: true, onChange: () => {
@@ -1083,7 +1114,10 @@ Hooks.on("updateCombat", (combat, changes) => {
   if ("active" in changes || "scene" in changes || "round" in changes || "turn" in changes) {
     if (combat === viewedEncounter(game)) reposition = null;
     refreshEncounter();
-  } else if (combat === viewedEncounter(game)) render();
+  } else if (combat === viewedEncounter(game)) {
+    render();
+    if (changes.flags?.[MODULE] && Object.hasOwn(changes.flags[MODULE],"encounterResolution")) scheduleTactics();
+  }
 });
 Hooks.on("combatTurnChange", combat => {
   if (combat === viewedEncounter(game)) refreshEncounter();

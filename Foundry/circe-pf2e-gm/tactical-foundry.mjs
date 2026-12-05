@@ -3,6 +3,7 @@ import { ammunition, prepareStrike, preparedStrikes, reloadOptions, strikeVarian
 import { actorConditions, mayAct, reactionItems, validateMovement } from "./combat-actions.mjs";
 import { behavior, moraleState, rankOptions } from "./tactical-npc.mjs";
 import { cachedCreatureTactics } from "./creature-profiles.mjs";
+import { cannotFight, resolutionState } from "./encounter-resolution.mjs";
 
 const hiddenConditions = ["hidden", "undetected", "unnoticed", "concealed"];
 const steps = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
@@ -103,10 +104,11 @@ function foesAndAllies(combat, combatant, canvas) {
   const alliance = combatant.actor.alliance;
   const origin = combatant.token;
   const teams = {foes:[],allies:[]};
+  const resolution = resolutionState(combat);
   if (!["party","opposition"].includes(alliance) || combatant.actor.hasCondition("blinded")) return teams;
   for (const other of combat.combatants) {
     const token = other.token;
-    if (other === combatant || !token?.object || token.hidden || other.hidden || other.isDefeated ||
+    if (other === combatant || !token?.object || token.hidden || other.hidden || cannotFight(other,resolution) ||
         token.actor === combatant.actor || token.parent !== canvas.scene || token.level !== origin.level ||
         token.elevation !== origin.elevation || !other.actor || other.actor.isDead ||
         hiddenConditions.some(slug => other.actor.hasCondition?.(slug))) continue;
@@ -210,19 +212,30 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   const leader=Math.max(0,...allies.filter(ally=>token.object.distanceTo(ally.object)<=30)
     .map(ally=>cachedCreatureTactics(ally.actor)?.profile.leadership ?? 0));
   const morale=moraleState(lore,{hp:health,frightened,casualties,wounded,allies:allies.length,foes:foes.length,leader,fearless});
-  return rankOptions(options,behavior(profile,actor.system.abilities?.int?.mod ?? lore?.intelligence),{
+  const preference = behavior(profile,actor.system.abilities?.int?.mod ?? lore?.intelligence);
+  const ranked = rankOptions(options,preference,{
     hp:health, frightened, actions:entry.normal+entry.extra, lore, morale, fearless,
   });
+  const capableOfNegotiating = (lore?.intelligence ?? actor.system.abilities?.int?.mod ?? -4) > -4 &&
+    actor.alliance === "opposition" && !combatant.hidden && !token.hidden;
+  if (capableOfNegotiating && morale.retreat && morale.resolve < .22 && !fearless &&
+      preference !== "bold" && preference !== "instinctive" &&
+      foes.some(foe=>foe.actor.type === "character" && foe.actor.alliance === "party") &&
+      !ranked.some(option=>option.withdrawing)) {
+    ranked.unshift({kind:"surrender",id:"surrender",score:90});
+  }
+  return ranked;
 }
 
 export function reactiveThreats(combat, context, ledger, canvas, option) {
   if (!(option.kind === "stride" || option.kind === "reload" || (option.kind === "strike" && option.ranged))) return [];
   const {token, combatant} = context;
   const threats=[];
+  const resolution=resolutionState(combat);
   for (const foe of combat.combatants) {
     const entry = ledger.entries[foe.id];
     const other = foe.token;
-    if (!entry?.reaction || !other?.object || other.hidden || foe.hidden || foe.isDefeated ||
+    if (!entry?.reaction || !other?.object || other.hidden || foe.hidden || cannotFight(foe,resolution) ||
         !foe.actor || foe.actor.isDead || foe.actor.alliance === combatant.actor.alliance ||
         !["party","opposition"].includes(foe.actor.alliance) || other.level !== token.level ||
         other.elevation !== token.elevation || !mayAct(entry,actorConditions(foe.actor)) ||

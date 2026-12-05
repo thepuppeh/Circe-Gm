@@ -111,7 +111,7 @@ function prepareConsumable(actor, item) {
     return {draw, hands, healing};
 }
 
-function transferPlan(actor, kind, fields, actors) {
+function transferPlan(actor, kind, fields, actors, encounterLoot) {
     const [label, name, count = "1", agreed] = fields;
     const trade = kind === "buy" || kind === "sell";
     const quote = parseCurrency(agreed);
@@ -119,10 +119,13 @@ function transferPlan(actor, kind, fields, actors) {
         || (agreed !== undefined && !quote)) {
         throw new Error(`Use (${kind} ITEM | FOUNDRY ACTOR | QUANTITY).`);
     }
-    const other = unique(actors, name, "Foundry actor");
+    const other = encounterLoot && kind === "loot" ? encounterLoot : unique(actors, name, "Foundry actor");
+    if (encounterLoot && (kind !== "loot" || other.type !== "npc" || other.id !== name)) {
+        throw new Error("The confirmed encounter loot source changed.");
+    }
     if (other.uuid === actor.uuid || !other.isOwner) throw new Error("Choose a separate actor the active GM can update.");
     if (trade && !(other.isOfType("loot") && other.isMerchant)) throw new Error(`${other.name} is not a PF2e merchant.`);
-    if (["loot", "drop"].includes(kind) && !(other.isOfType("loot") && other.isLoot)) {
+    if (["loot", "drop"].includes(kind) && !encounterLoot && !(other.isOfType("loot") && other.isLoot)) {
         throw new Error(`${other.name} is not a PF2e loot pile.`);
     }
     if (kind === "gift" && !other.isOfType("character", "npc")) throw new Error("Choose a character or NPC to receive the gift.");
@@ -201,10 +204,10 @@ function equipmentPlan(actor, kind, fields) {
     return {kind, source:actor, item, quantity:1, price:0, removal, equip, hands};
 }
 
-export function planInventory(actor, command, actors) {
+export function planInventory(actor, command, actors, encounterLoot) {
     if (!actor?.isOwner || !actor.isOfType("character")) throw new Error("Bind an owned PF2e player character first.");
     if (actor.hasCondition?.("unconscious", "dead")) throw new Error(`${actor.name} cannot act while unconscious or dead.`);
-    return TRANSFERS.has(command.kind) ? transferPlan(actor, command.kind, command.fields, actors) :
+    return TRANSFERS.has(command.kind) ? transferPlan(actor, command.kind, command.fields, actors, encounterLoot) :
         equipmentPlan(actor, command.kind, command.fields);
 }
 

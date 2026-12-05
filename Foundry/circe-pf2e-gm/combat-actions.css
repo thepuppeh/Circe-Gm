@@ -24,3 +24,15 @@
 .circe-combat-actions button { min-width: max-content; }
 .circe-combat-actions input, .circe-combat-actions select { max-width: 100%; }
 .circe-combat-actions details > * { margin-top: .35rem; }
+
+.circe-encounter-resolution {
+  left: auto;
+  right: min(21rem, 10vw);
+  width: min(450px, calc(100vw - 3rem));
+}
+.circe-encounter-resolution strong, .circe-encounter-resolution input[type="text"],
+.circe-encounter-resolution > label {
+  display: block;
+  margin-bottom: .35rem;
+}
+.circe-encounter-resolution input[type="number"] { width: 4rem; }

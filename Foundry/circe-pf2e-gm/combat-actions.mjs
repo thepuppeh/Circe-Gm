@@ -37,6 +37,10 @@ export function readLedger(flag) {
   }
 }
 
+function rememberEncounterAction(ledger,actor,kind) {
+  ledger.encounterActions = [...(ledger.encounterActions ?? []),{actor,kind}].slice(-30);
+}
+
 function blankEntry() {
   return { round: 0, attacks: 0, normal: 0, extra: 0, budget: 0, spent: 0, lost: 0,
     reaction: false, expired: 0, movement: null, stun: null, receipts: [] };
@@ -253,6 +257,7 @@ export function applyCommand(previous, command, context) {
         entry.tacticalVisited = [...(entry.tacticalVisited ?? []),location];
         (entry.tacticalLog ??= []).push({kind:movement.kind,distance:observation.distance});
       }
+      rememberEncounterAction(ledger,command.actor,movement.kind);
       movement.used += observation.cost;
       movement.anchor = observation.after;
       if (movement.kind === "stride") {
@@ -322,6 +327,7 @@ export function finishOperation(previous, id, status, result = {}) {
       degree:result.degree, hpLost:result.hpLost,
     });
   }
+  if (status === "complete" && !result.private) rememberEncounterAction(ledger,operation.actor,operation.kind);
   delete ledger.operation.payment;
   ledger.operation = { ...ledger.operation, ...result, status };
   return ledger;

@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.15
+
+- Bridge `10.1.0-dev.15`, Foundry module `9.12.0`. This wraps up all six core Phase 4C combat milestones.
+- Open **Circe Encounter Resolution** to record victories, defeats, escapes, surrender, ceasefires, captures, and interrupted or abandoned fights. Defeated, unconscious, dying and dead combatants remain distinct.
+- Withdrawal leaves the creature in the tracker until the GM confirms escape. Desperate opponents with no useful retreat may offer surrender. A player can accept or reject the offer.
+- In PF2e XP mode, Circe checks the native encounter award against the participating levels and keeps an XP receipt on each recipient. Manual and milestone advancement leave sheet XP alone.
+- Inspect and transfer supported item stacks from the original Foundry tokens after the fight. Confirmed loot transfers use the existing inventory ledger.
+- Circe saves the conclusion before closing the tracker. I verified that a pending conclusion could survive a full Foundry and bridge restart and resume exactly once. Saved public consequences can come up in later narration and recall.
+- Escape confirmation, capture and custody, advanced recovery, coins and complex loot still need the GM. Accepting surrender from a separate non-GM client remains unverified.
+
 ## v10.1.0-dev.14
 
 - Bridge `10.1.0-dev.14`, Foundry module `9.11.0`.

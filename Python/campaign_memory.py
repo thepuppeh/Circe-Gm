@@ -498,6 +498,8 @@ class CampaignMemory:
         self.event_search = EventSearch(self.connect, embedder or (LocalEmbeddings(model) if model else None),
                                         self.base / "semantic-index")
         self.inventory_history = InventoryHistory(self)
+        from encounter_resolution import EncounterHistory
+        self.encounters = EncounterHistory(self.connect)
 
     @contextmanager
     def connect(self):
@@ -1084,10 +1086,16 @@ class CampaignMemory:
             if cost <= remaining:
                 public["scene"] = scene_summary
                 remaining -= cost
+        if not moving and source in (None, "history"):
+            confirmed = fit(self.encounters.evidence(campaign, player, scene_state["location"] if scene_state else "", focus),
+                            max(2, remaining // 4))
+            if confirmed:
+                public["recent_events"] = confirmed
+                remaining -= size(confirmed) - 2
         if historical:
             event_budget = remaining if not ranked else remaining * 3 // 5 if source == "history" else remaining * 2 // 5
             events = fit([event for event, _ in historical], max(2, event_budget + 2))
-            public["recent_events"] = events
+            public["recent_events"] += events
             remaining -= size(events) - 2
         if source == "history":
             ranked = [entity for entity in ranked if entity_scores[entity["category"], entity["name"]]["reason"] != "recent scene"][:3]
