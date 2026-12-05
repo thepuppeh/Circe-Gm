@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.17
+
+- Bridge `10.1.0-dev.17`, Foundry module `9.14.0`.
+- The combat panel shows HP, temporary HP, persistent damage and recovery DCs, Dying, Wounded, and Doomed. Foundry still handles typed damage, resistances, weaknesses, immunities, and the rolls themselves.
+- Circe tracks knockouts and recovery, including nonlethal damage, critical hits, further damage while Dying, stabilization, waking up, and voluntary Heroic Recovery. Ordinary NPCs default to a knockout. The GM can apply the full Dying rules to an individual NPC.
+- In Circe-managed encounters, she can apply Foundry’s end-of-turn persistent damage rolls and run their native recovery checks.
+- I verified all four recovery outcomes, significant NPC recovery, and a full Foundry restart during GM takeover. Resume kept the GM’s HP edit and did not replay the damage.
+- Death effects, massive damage, tied initiative placement, and untracked native damage can still require a GM ruling. Phase 4D.3 will cover Medicine and healing automation.
+
 ## v10.1.0-dev.16
 
 - Bridge `10.1.0-dev.16`, Foundry module `9.13.0`.

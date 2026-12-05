@@ -15,7 +15,7 @@ export function combatantHealth(member) {
     .filter(condition => condition.active !== false).map(condition => condition.slug).filter(Boolean);
   const has = slug => conditions.includes(slug) || actor.hasCondition?.(slug) || actor.statuses?.has?.(slug);
   // PF2e's native defeated marker is independent of death and of zero HP.
-  const state = actor.isDead || has("dead") ? "dead" : has("dying") ? "dying" :
+  const state = (actor.statuses ? has("dead") : actor.isDead) ? "dead" : has("dying") ? "dying" :
     has("unconscious") ? "unconscious" : member.isDefeated ? "defeated" :
     hp?.value === 0 ? "down" : "active";
   return {state,hp:Number.isFinite(hp?.value) ? hp.value : null,maxHp:Number.isFinite(hp?.max) ? hp.max : null,

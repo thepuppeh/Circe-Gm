@@ -8,6 +8,7 @@ import {
   observeTurn, readLedger, reactionItems, remaining, syncStun, tokenAnchor, validateMovement,
 } from "./combat-actions.mjs";
 import { dealStrikeDamage, degrees, prepareStrike, preparedStrikes, reloadOptions, rollStrike, strikeVariant } from "./combat-strikes.mjs";
+import {applyStrikeVitality, encounterVitalityBlocked, renderVitality} from "./vitality-ui.mjs";
 
 import { hasTacticalTarget, reactiveThreats, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
 import { cachedCreatureTactics, creatureProfileOverride, prepareCreatureTactics } from "./creature-profiles.mjs";
@@ -250,7 +251,8 @@ function combatOperation(id, kind, key, details = {}) {
             const targetStillValid = () => isCurrent() && targetMatches() &&
               tokenAnchor(checked.origin) === checked.originPosition && tokenAnchor(target) === checked.targetPosition &&
               target.parent.tokens.get(target.id) === target && target.actor?.uuid === checked.targetActor;
-            await finish("complete", { ...result, ...await dealStrikeDamage(checked, attack, targetStillValid) });
+            await finish("complete", { ...result, ...await dealStrikeDamage(checked, attack, targetStillValid,
+              (actor,params)=>applyStrikeVitality(combat,combatant,checked,attack,actor,params)) });
           } catch (error) {
             await finish("review", { ...result, summary: error.message });
             throw error;
@@ -511,7 +513,7 @@ function tacticalContext() {
   if (!writer() || resolution.offer || resolution.pending || resolution.final || tacticalHold || game.paused || !measuredScene(canvas.scene) || !canvas.ready ||
       !turn || ledger?.turn?.key !== turn.key || turn.round < ledger.newestRound ||
       !ledger.tactics || ledger.tactics.mode === "manual" || ledger.tactics.paused || ledger.intervention?.current ||
-      combatant?.token?.parent !== canvas.scene || !npcEligible(combatant,profile)) return null;
+      combatant?.token?.parent !== canvas.scene || !npcEligible(combatant,profile) || encounterVitalityBlocked(combat)) return null;
   return {combat, ledger, turn, profile, context:getContext(combat,turn.id)};
 }
 
@@ -1002,6 +1004,7 @@ function render() {
   const entry = ledger.entries[id];
   const context = getContext(combat, id);
   button(panel,"Conditions & Effects",()=>showConditions(context.combatant.actor));
+  renderVitality(panel,combat,context.combatant);
   const active = editable && id === turn.id && entry?.round === turn.round && turn.round >= ledger.newestRound;
   const canAct = active && mayAct(entry, context.conditions);
   const reaction = entry?.reaction ? (mayAct(entry, context.conditions) && !activityRestriction(context.conditions,"reaction") ? "available" : "blocked by condition") : "unavailable";
@@ -1178,6 +1181,7 @@ for (const hook of ["createItem", "updateItem", "deleteItem"]) {
   });
 }
 Hooks.on("updateActor", actorUpdated);
+Hooks.on("circe.vitalitySettled", actorUpdated);
 Hooks.on("pf2e.startTurn",(combatant,combat)=>{
   if (combat===viewedEncounter(game)) actorUpdated(combatant.actor);
 });

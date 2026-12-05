@@ -66,7 +66,7 @@ export function prepareStrike({ combat, combatant, target, key, count, scene }) 
   const origin = combatant?.token;
   requireRule(actor && origin?.object && origin.parent === scene, "Select a combatant with a token on the viewed scene.");
   requireRule(target?.actor && target.object && target.parent === scene && target.uuid !== origin.uuid &&
-    target.actor.uuid !== actor.uuid && !target.hidden && !target.actor.isDead,
+    target.actor.uuid !== actor.uuid && !target.hidden && !(target.actor.statuses?.has("dead") ?? target.actor.isDead),
     "Target a different, visible, living token on this scene.");
   requireRule(!origin.object.isAnimating && !target.object.isAnimating,
     "Wait for the attacker and target to finish moving.");
@@ -155,7 +155,7 @@ export async function rollStrike(strike, id) {
   }
 }
 
-export async function dealStrikeDamage(strike, attack, targetStillValid) {
+export async function dealStrikeDamage(strike, attack, targetStillValid, applyNative) {
   const verifyTarget = () => requireRule(targetStillValid(),
     "The encounter or target changed after the Strike. Review before applying damage.");
   verifyTarget();
@@ -180,9 +180,11 @@ export async function dealStrikeDamage(strike, attack, targetStillValid) {
   const origin = (context.options ?? []).filter(option => option.startsWith("self:"))
     .map(option => option.replace(/^self:/, "origin:"));
   const rollOptions = new Set([...relevant, ...origin, ...(actor.getSelfRollOptions?.() ?? [])]);
+  const params={damage:roll,token:strike.target,item:strike.item,rollOptions,outcome};
+  if (applyNative) return {rolled:roll.total,...await applyNative(actor,params)};
   const before = actor.system.attributes.hp.value;
   const temporary = actor.system.attributes.hp.temp ?? 0;
-  await actor.applyDamage({ damage: roll, token: strike.target, item: strike.item, rollOptions, outcome });
+  await actor.applyDamage(params);
   return {
     rolled: roll.total, hpLost: before - actor.system.attributes.hp.value,
     tempLost: temporary - (actor.system.attributes.hp.temp ?? 0),

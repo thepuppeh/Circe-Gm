@@ -3,7 +3,7 @@ import { ammunition, prepareStrike, preparedStrikes, reloadOptions, strikeVarian
 import { actorConditions, mayAct, reactionItems, validateMovement } from "./combat-actions.mjs";
 import { behavior, moraleState, rankOptions } from "./tactical-npc.mjs";
 import { cachedCreatureTactics } from "./creature-profiles.mjs";
-import { cannotFight, resolutionState } from "./encounter-resolution.mjs";
+import { cannotFight, combatantHealth, resolutionState } from "./encounter-resolution.mjs";
 import { activityRestriction, canStand } from "./conditions.mjs";
 
 const hiddenConditions = ["hidden", "undetected", "unnoticed", "concealed"];
@@ -150,6 +150,12 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
     return ammo.expend === 0 || ammo.units >= ammo.expend || (reload?.hands && reload.choices.length);
   });
   const distances = foes.map(enemy=>token.object.distanceTo(enemy.object));
+  const fallen = Array.from(combat.combatants).filter(member=>
+    member !== combatant && !member.hidden && member.token?.object && !member.token.hidden &&
+    member.actor?.alliance===actor.alliance && member.token.level===token.level &&
+    member.token.elevation===token.elevation && !hiddenConditions.some(slug=>member.actor.hasCondition?.(slug)) &&
+    hasLine(token.object,member.token.object) && ["dying","unconscious","down"].includes(combatantHealth(member).state));
+  const threatenedAllies = new Set(foes.filter(foe=>fallen.some(member=>foe.object.distanceTo(member.token.object)<=5)));
   const nearest = Math.min(...distances);
   const holdRange = usableRanged.some(strike =>
     nearest <= (strike.item.range.increment ?? strike.item.range.max));
@@ -165,6 +171,7 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
         const rangePenalty = increment ? Math.max(0, Math.ceil(checked.distance/increment)-1) * 2 : 0;
         options.push({kind:"strike", id:"strike:"+strike.key+":"+target.id, key:strike.key,
           target, label:strike.action.label, distance:checked.distance, ranged:checked.ranged, threatened, allyPressure,
+          threatensAlly:threatenedAllies.has(target),
           vulnerable:["prone","grabbed","restrained"].some(slug=>target.actor.hasCondition?.(slug)),
           modifier:(strike.action.totalModifier ?? 0)+(variant.penalty ?? 0)-rangePenalty});
       } catch {
@@ -207,7 +214,7 @@ export function tacticalOptions(combat, context, ledger, canvas, profile) {
   const fearless=Boolean(actor.traits?.has("mindless") || actor.system.attributes.immunities?.some(item=>item.type==="frightened"));
   const casualties=Array.from(combat.combatants).filter(member=>
     member !== combatant && !member.hidden && member.token?.object && !member.token.hidden &&
-    member.actor?.alliance===actor.alliance && (member.isDefeated || member.actor.isDead) &&
+    member.actor?.alliance===actor.alliance && (fallen.includes(member) || member.isDefeated || combatantHealth(member).state==="dead") &&
     member.token.level===token.level && hasLine(token.object,member.token.object)).length;
   const wounded=allies.filter(ally=>{
     const allyHp=ally.actor.system.attributes.hp;

@@ -46,6 +46,8 @@
       "combat.mjs",
       "conditions.mjs",
       "conditions-ui.mjs",
+      "vitality.mjs",
+      "vitality-ui.mjs",
       "creature-profiles.mjs",
       "currency.mjs",
       "encounter-resolution.mjs",

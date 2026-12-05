@@ -51,6 +51,7 @@ export function rankOptions(options, profile, {hp, frightened, actions, lore, mo
     if (kind === "strike") {
       score = 45 + modifier - (ranged && threatened ? (profile === "bold" ? 5 : 16) : 0);
       if (profile === "trained") score += Math.min(allyPressure, 3) * 4;
+      if (!retreat && option.threatensAlly && (profile === "trained" || lore?.coordination >= 3)) score += 12;
       if (profile === "hunter") {
         score += (option.vulnerable ? 8 : 0) - distance * .25 - Math.min(allyPressure, 3) * 3;
       }
