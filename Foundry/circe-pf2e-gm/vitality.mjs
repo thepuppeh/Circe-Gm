@@ -31,6 +31,9 @@ export function damageConsequence(before, after, hit) {
   if (hit.adjudicate) return {review:hit.adjudicate};
   if (before.dying) return {dying:before.dying + (hit.critical ? 2 : 1)};
   if (before.hp === 0) return null;
+  const usesDying=!hit.nonlethal && hit.mode==="dying";
+  if (hit.immuneToUnconscious || (usesDying && hit.immuneToDying))
+    return {review:"Foundry reports immunity to a required knockout condition. Resolve the creature’s fate without applying those conditions."};
   if (hit.nonlethal || hit.mode === "knockout") return {unconscious:true, initiative:hit.mode !== "knockout"};
   if (hit.mode === "manual") return {review:"Decide the fate of this NPC in Foundry."};
   return {dying:(hit.critical ? 2 : 1) + before.wounded, unconscious:true, initiative:true};
@@ -71,6 +74,7 @@ export function vitalityOperation(actor,key,intent,run,{allowOffer=false}={}) {
   const next=Promise.resolve().then(async()=>{
     const state=vitalityState(actor);
     if (state.receipts[key]?.status==="complete") return state.receipts[key].result;
+    if (state.receipts[key]?.status==="retired") throw Error("This native operation was already reconciled.");
     if (state.intervention?.current || (!allowOffer && state.offer)) throw Error("Resolve the pending vitality decision first.");
     const receipt=state.receipts[key];
     if (receipt) {
@@ -226,6 +230,8 @@ export async function recordNativeDamage(actor,params,options,state) {
   const amount=nativeUpdates[0] ?? 0;
   const massive=actor.type==="character" && before.maxHP>0 && amount>=2*before.maxHP;
   const hit=damageConsequence(before,after,{amount,critical,nonlethal,mode,
+    immuneToUnconscious:actor.isImmuneTo?.("unconscious"),
+    immuneToDying:actor.isImmuneTo?.("dying"),
     adjudicate:special || (massive ? "Check the massive damage exception against the confirmed native damage." : "")});
   const result={amount,hpLost:before.hp-after.hp,tempLost:before.temp-after.temp,source:sourceId ?? key,
     message:cards[0].id,critical,nonlethal};

@@ -45,7 +45,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.18"
+BRIDGE_VERSION = "10.1.0-dev.19"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -1415,7 +1415,7 @@ def planned_turn(data):
     if context["pending"] and plan.get("pending") == "abandon":
         MEMORY.gameplay.cancel(campaign,data["actor_uuid"])
     if set(tags) & {"attack", "cast"}:
-        return action_error("Use Foundry's native sheet for attacks and spellcasting. Circe has applied no effects.")
+        return action_error("Use Circe Combat Actions for supported Strikes or spells, or resolve them on the native Foundry sheet. Circe has applied no effects.")
     operations = [step["kind"] for step in plan["steps"] if step["kind"] in OPERATIONS]
     if len(tags) == 1 and len(operations) == 1:
         if operations[0] not in ACTION_TAGS[tags[0]]:

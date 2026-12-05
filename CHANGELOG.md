@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.19
+
+- Bridge `10.1.0-dev.19`, Foundry module `9.16.0`.
+- Added **Spellcasting** to Circe Combat Actions and an exploration control for the active GM. Circe reads eligible spells and heightened ranks from the native PF2e sheet.
+- Foundry posts the spell card and spends the prepared slot, spontaneous slot, innate use, or Focus Points. Circe checks that the expected resource changed once. Supported spell attacks use the caster’s native statistic and Circe’s existing MAP and action budget.
+- I verified native attack cantrips, MAP, prepared slots, spontaneous heightening, Focus Points, innate uses, and the three-action Heal variant. An out-of-range target was rejected before casting. GM Resume kept an already-spent slot without replaying the cast.
+- Includes the knockout immunity fix from dev.17.1. Circe keeps confirmed damage and requests GM review before applying a knockout condition the creature is immune to.
+- Use the native spell cards for saves, areas, damage, healing, and effects. Rituals, reactions, item casting, and spells with casting times Circe can’t verify still use the native sheet.
+
 ## v10.1.0-dev.18
 
 - Bridge `10.1.0-dev.18`, Foundry module `9.15.0`.

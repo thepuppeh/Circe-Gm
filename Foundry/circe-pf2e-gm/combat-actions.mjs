@@ -173,7 +173,7 @@ export function applyCommand(previous, command, context) {
   const current = command.actor === turn.id;
   const isCurrent = current && entry.round === turn.round && turn.round >= ledger.newestRound;
   const kind = command.kind;
-  const operation = ["strike","reload","stand","medicine","healing-consumable"].includes(kind);
+  const operation = ["strike","reload","stand","medicine","healing-consumable","spell"].includes(kind);
   if (operation) requireRule(previous.operation?.status !== "pending",
     "Review the interrupted combat operation before starting another.");
   const payment = operation ? {
@@ -276,16 +276,17 @@ export function applyCommand(previous, command, context) {
         syncStun(entry, conditions);
       }
     } else {
-      requireRule(["activity", "stride", "step", "strike", "attack-activity", "reload","stand","medicine","healing-consumable"].includes(kind), "Unknown action.");
+      requireRule(["activity", "stride", "step", "strike", "attack-activity", "reload","stand","medicine","healing-consumable","spell"].includes(kind), "Unknown action.");
       entry.movement = null;
       syncStun(entry, conditions);
       requireRule(mayAct(entry, conditions), "This combatant cannot act right now.");
       const restriction = activityRestriction(conditions,kind);
       requireRule(!restriction,restriction);
       if (kind === "stand") requireRule(conditions.prone,"The combatant is not Prone.");
-      const cost = ["activity", "attack-activity", "reload","medicine","healing-consumable"].includes(kind) ? command.cost : 1;
+      const cost = ["activity", "attack-activity", "reload","medicine","healing-consumable","spell"].includes(kind) ? command.cost : 1;
       requireRule(costs.has(cost) && (kind !== "reload" || cost > 0), "Choose a free action or an activity costing one to three actions.");
       if (kind==="medicine" || kind==="healing-consumable") requireRule([1,2].includes(cost),"Invalid healing activity cost.");
+      if (kind==="spell") requireRule([1,2,3].includes(cost) && typeof command.spellAttack==="boolean","Invalid spellcasting activity.");
       if (kind === "stride" || kind === "step") {
         requireRule(anchor && speed !== null && speed >= (kind === "step" ? 10 : 1) && !conditions.immobilized,
           "The combatant needs a token, a verified land Speed, and the ability to move.");
@@ -308,7 +309,8 @@ export function applyCommand(previous, command, context) {
           window.actor === command.actor, "The disrupted NPC activity changed.");
         ledger.reactionWindow = null;
       }
-      if (kind === "strike" || kind === "attack-activity") entry.attacks = (entry.attacks ?? 0) + 1;
+      if (kind === "strike" || kind === "attack-activity" || (kind==="spell" && command.spellAttack))
+        entry.attacks = (entry.attacks ?? 0) + 1;
     }
   }
 

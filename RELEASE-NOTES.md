@@ -1,10 +1,10 @@
-# Circe GM v10.1.0-dev.18
+# Circe GM v10.1.0-dev.19
 
-I can finally patch someone up from Circe’s panels. Outside a fight there’s **Circe Medicine** for Treat Wounds. In combat, **Medicine & Healing** covers Battle Medicine, stabilization, bleeding, and using your own healing potions and elixirs.
+I can cast spells from Circe’s combat panel now. Foundry still handles spell slots, Focus Points, innate uses, and the spell cards. Circe spends the actions and uses the current multiple attack penalty for spell attacks.
 
-I checked those flows in Foundry, including a badly failed Treat Wounds roll. Circe checks who’s in reach, whether they can be treated again, and how many actions it takes to draw and use a dose.
+I tested prepared spells, spontaneous heightening, cantrips, focus and innate spells, and the three-action version of Heal in Foundry. Circe rejected a target out of range and kept a spent slot when I took over and resumed an interrupted cast.
 
-I still handle unusual feats, treating several patients at once, and giving a consumable to someone else at the table.
+I still use Foundry’s cards for saves, areas, and effects, and the native sheet for rituals, reaction spells, scrolls, and wands.
 
 Grab the Windows ZIP if you’re setting up Circe. The standalone Control Panel is unsigned. The full-size roadmap and checksums are in the downloads.
 

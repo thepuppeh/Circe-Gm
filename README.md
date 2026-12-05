@@ -2,7 +2,7 @@
 
 Circe is a little project I started because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules when they mattered, and let me see what happened if I went somewhere I wasn't expected. Eventually I'd like her to run a living world where things happen even when the party is somewhere else. For now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the conversation around them.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.18/Circe-GM-v10.1.0-dev.18-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.19/Circe-GM-v10.1.0-dev.19-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
@@ -24,6 +24,8 @@ Circe is a little project I started because I wanted a proper local AI gamemaste
 
 **Patch people up.** I can Treat Wounds between fights or use Battle Medicine and First Aid in combat. Circe can draw and use an owned healing potion or elixir and charge the actions it takes.
 
+**Cast spells.** I can choose a prepared spell, a heightened spell, or a cantrip from Circe’s panel. Foundry spends the slot or Focus Points and supplies the spell card. Circe tracks the action cost and uses the current MAP for supported spell attacks.
+
 ## A look at Circe
 
 ![Circe Control Panel showing its services](docs/screenshots/control-panel.png)
@@ -44,11 +46,11 @@ The packaged Control Panel is for 64-bit Windows. You’ll need Python 3.10 or l
 
 ## What’s next?
 
-I’ve finished the six core combat milestones in Phase 4C, plus conditions, recovery, and Medicine. I still step in for tricky reactions, pursuit across scenes, capture, and unusual healing effects. Phase 4D.4 is next. After combat, I’d like to tackle independent NPCs, settlements, factions, and economies.
+I’ve finished the six core combat milestones in Phase 4C, plus conditions, recovery, Medicine, and the first spellcasting pass. I still use Foundry’s native cards for spell saves and effects, and I step in for tricky reactions, pursuit across scenes, and capture. Phase 4D.5 is next. After combat, I’d like to tackle independent NPCs, settlements, factions, and economies.
 
-![Dark pink roadmap showing completed combat, recovery, and Medicine milestones and plans for the living world](docs/roadmap.png)
+![Dark pink roadmap showing the combat, Medicine, and spellcasting milestones and plans for the living world](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.18/Circe-Living-World-Roadmap-dev.18.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.19/Circe-Living-World-Roadmap-dev.19.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

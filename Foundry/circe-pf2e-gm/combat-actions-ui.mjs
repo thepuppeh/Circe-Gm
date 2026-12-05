@@ -12,6 +12,8 @@ import {applyStrikeVitality, encounterVitalityBlocked, renderVitality} from "./v
 import {checkTreatmentReady, executeHealingConsumable, executeMedicine, prepareMedicine} from "./medicine.mjs";
 import {showMedicine} from "./medicine-ui.mjs";
 import {planHealingConsumable} from "./inventory.mjs";
+import {bindSpellCards, executeSpell, prepareSpell} from "./spellcasting.mjs";
+import {showSpellcasting, spellContextMatches} from "./spellcasting-ui.mjs";
 
 import { hasTacticalTarget, reactiveThreats, measureTacticalPath, tacticalOptions } from "./tactical-foundry.mjs";
 import { cachedCreatureTactics, creatureProfileOverride, prepareCreatureTactics } from "./creature-profiles.mjs";
@@ -173,7 +175,7 @@ function combatOperation(id, kind, key, details = {}) {
       }
       return prepareStrike({ combat, combatant, target, key, count, scene: canvas.scene });
     };
-    let strike, reload, supply, care;
+    let strike, reload, supply, care, casting, spellStillValid;
     if (kind === "strike") {
       if (!target || !targetMatches()) throw new Error("Target exactly one token in Foundry.");
       strike = plan();
@@ -202,6 +204,20 @@ function combatOperation(id, kind, key, details = {}) {
       request.label=care.action?.name ?? care.item.name;
       request.target=care.patient?.uuid ?? combatant.token.uuid;
       request.targetName=care.patient?.name ?? combatant.name;
+    } else if (kind==="spell") {
+      const {caster,targets,positions}=details.casting;
+      spellStillValid=()=>isCurrent() && caster.uuid===combatant.token.uuid && spellContextMatches(caster,targets,positions);
+      if (!spellStillValid()) throw Error("The caster, targets, or turn changed. Choose the spell again.");
+      casting=await prepareSpell({...details.casting,combat,attacks:count});
+      if (casting.spell.traits.has("manipulate") &&
+          reactiveThreats(combat,context,previous,canvas,{kind:"spell"}).length)
+        throw Error("Resolve the potential reaction through native Foundry, then record the action here.");
+      if (!spellStillValid()) throw Error("The caster, targets, or turn changed. Choose the spell again.");
+      request.cost=casting.cost;
+      request.spellAttack=casting.attack;
+      request.label=`${casting.name} · Rank ${casting.rank}`;
+      request.target=casting.targets[0]?.uuid;
+      request.targetName=casting.targets.map(token=>token.name).join(", ");
     } else {
       const prepared = preparedStrikes(combatant.actor).find(candidate => candidate.key === key);
       reload = reloadOptions(prepared, combatant.actor);
@@ -239,6 +255,9 @@ function combatOperation(id, kind, key, details = {}) {
       } else if (kind==="healing-consumable") {
         issued=true;
         await finish("complete",await executeHealingConsumable(care,request.id));
+      } else if (kind==="spell") {
+        issued=true;
+        await finish("complete",await executeSpell(casting,request.id,spellStillValid));
       } else if (kind === "reload") {
         const fresh = reloadOptions(preparedStrikes(combatant.actor).find(candidate => candidate.key === key), combatant.actor);
         const ammo = fresh?.choices.find(item => item.id === supply.id);
@@ -315,7 +334,8 @@ function strikeControls(combat, ledger, context, id, editable, active, canAct) {
   if (penalty) node("p",penalty,panel);
   if (operation) {
     const degree = degrees[operation.degree];
-    const result=degree && (operation.kind==="strike" ? `${degree} · ${operation.total} vs AC ${operation.dc}` : degree);
+    const result=degree && (operation.kind==="strike" || operation.kind==="spell" ?
+      `${degree} · ${operation.total} vs ${operation.kind==="strike" ? "AC" : "DC"} ${operation.dc}` : degree);
     const damage = Number.isFinite(operation.rolled)
       ? ` · ${operation.rolled} damage rolled · ${operation.hpLost} HP lost${operation.tempLost ? ` · ${operation.tempLost} temporary HP lost` : ""}` : "";
     const {before,after}=operation.healing ?? operation;
@@ -1034,6 +1054,9 @@ function render() {
   const canAct = active && mayAct(entry, context.conditions);
   if (writer()) button(panel,"Medicine & Healing",()=>showMedicine(context.token,
     (kind,care)=>combatOperation(id,kind,null,{care})),canAct);
+  if (writer() && context.combatant.actor.spellcasting?.regular?.length)
+    button(panel,"Spellcasting",()=>showSpellcasting(context.token,
+      casting=>combatOperation(id,"spell",null,{casting})).catch(notify),canAct);
   const reaction = entry?.reaction ? (mayAct(entry, context.conditions) && !activityRestriction(context.conditions,"reaction") ? "available" : "blocked by condition") : "unavailable";
   node("p", `Round ${turn.round} \u00b7 ${turn.id === id ? "Current turn" : "Off turn"} \u00b7 Reaction ${reaction}`, panel);
   node("p", entry ? `Actions ${remaining(entry)} left of ${entry.budget} \u00b7 ${entry.spent} spent \u00b7 ${entry.lost} lost \u00b7 ${entry.expired} expired` :
@@ -1147,6 +1170,14 @@ Hooks.on("getSceneControlButtons", controls => {
       showMedicine(canvas.tokens.controlled[0].document);
     },
   };
+  if (game.user.isActiveGM) tools.circeSpellcasting = {
+    name:"circeSpellcasting",title:"Circe Spellcasting",icon:"fa-solid fa-wand-sparkles",order:95,button:true,
+    onChange:()=>{
+      if (viewedEncounter(game)?.started) return notify("Open Spellcasting in Circe Combat Actions during an encounter.");
+      if (canvas.tokens.controlled.length!==1) return notify("Select exactly one caster token.");
+      void showSpellcasting(canvas.tokens.controlled[0].document).catch(notify);
+    },
+  };
   tools.circeEncounterResolution = {
     name:"circeEncounterResolution",title:"Circe Encounter Resolution",icon:"fa-solid fa-flag",
     order:100,button:true,onChange:showResolution,
@@ -1165,6 +1196,7 @@ Hooks.on("getSceneControlButtons", controls => {
 });
 
 Hooks.on("preMoveToken", beforeMove);
+bindSpellCards();
 Hooks.on("moveToken", afterMove);
 let panelEncounter;
 function refreshEncounter() {

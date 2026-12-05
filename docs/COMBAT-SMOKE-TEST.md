@@ -141,3 +141,10 @@ Try Prone, Grabbed, Restrained and Immobilized before Stride or Step. With a sin
 5. If Foundry changes the patient or the action cannot be safely matched to an outcome, review the native check, actor and item sheets before resuming. Keep any actions or items already spent. Use the native sheets to adjudicate special feat exceptions, multi-target treatment, administering consumables to another character, and reactions that may disrupt treatment.
 
 [Paizo Remaster errata](https://paizo.com/pathfinder/faq/)
+
+## Spellcasting
+
+1. As the active GM, control the caster’s token. In an encounter open **Circe Combat Actions → Spellcasting** on their turn. Outside an encounter use **Circe Spellcasting** in Token Controls.
+2. Select a native spell entry and rank. The list shows choices that the actor can cast for one, two, or three actions. Select one target for a spell attack. Foundry supplies the attack modifier, defense DC, and degree of success. Circe charges the existing action budget and applies the current MAP through the native roll.
+3. Check the actor sheet and chat after casting. Foundry spends the specific prepared slot, rank slot, Focus Points, or innate uses. A cantrip spends actions in combat and leaves those resources alone. Use the native card for saving throws, templates, damage, healing, and effects.
+4. If the card or resource change is uncertain, review the native sheet and chat. Take Over, Resume, and Skip keep already-spent actions and avoid replaying the cast. Use the native sheet to handle special triggers, counteracting, Sustaining, scrolls and wands, rituals, or effects that need a GM ruling.

@@ -50,6 +50,8 @@
       "vitality-ui.mjs",
       "medicine.mjs",
       "medicine-ui.mjs",
+      "spellcasting.mjs",
+      "spellcasting-ui.mjs",
       "creature-profiles.mjs",
       "currency.mjs",
       "encounter-resolution.mjs",
