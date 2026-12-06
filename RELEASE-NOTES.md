@@ -1,11 +1,11 @@
-# Circe GM v10.1.0-dev.24
+# Circe GM v10.1.0-dev.25
 
-I wanted the road between towns to feel like part of the adventure. Now I can have someone Scout, someone Search, and someone Avoid Notice. That changes how we travel and can matter when initiative comes up. Circe can roll a search in secret and remember what we actually found.
+I wanted packing for a trip to matter when I felt like playing that way. Now I can turn on supplies in the World Map and see what the party has, how long it should last, and whether we ought to stop before pushing on.
 
-A patrol, traveller or other encounter can stop a journey along the way. I can play it out or start combat in Foundry, then pick up where we left off. I checked the pause and restart on the Arbo–Ferny trip, then tested Stealth initiative and Scout’s +1 in a separate encounter.
+Circe spends actual Foundry ration uses and water I’ve confirmed is in the party’s waterskins. I can share supplies across the group, buy more at a shop, or spend time on a native Subsist check. She keeps track of shortages between sessions and can pause a trip when we run out. Detailed mode also tracks exertion and Hustle.
 
-I still choose which creatures go in the roster. Circe samples terrain at the start of each travel segment, unusual senses, feats and spell interactions still need a GM ruling, and I haven’t verified activity requests from a separate player client. Ollama recalled a confirmed clue correctly, though she can still get carried away with scene details.
+I checked a two-day journey and restart, buying rations, both Subsist skills, and recovering from a partially applied debit. I still confirm safe water and unusual dietary needs, and handle deprivation damage and its healing restriction in Foundry.
 
 Grab the Windows ZIP to try it. The standalone Control Panel, full-size roadmap and checksums are in the downloads too.
 
-[Windows setup](INSTALL.txt) · [Exploration guide](docs/EXPLORATION.md) · [Changelog](CHANGELOG.md)
+[Windows setup](INSTALL.txt) · [Supplies and survival guide](docs/SURVIVAL.md) · [Changelog](CHANGELOG.md)

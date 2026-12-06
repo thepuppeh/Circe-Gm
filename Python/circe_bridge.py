@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write, render_recollection
 from geography import Geography, geography_answer, geography_context, matching_places, travel_quote
 from exploration import public_exploration, recall_discoveries, sync_discoveries
+from survival import public_survival, supply_answer
 from campaign_clock import active_deadlines, clock_reading, duration_suggestion, mirror_schedule
 from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
@@ -48,7 +49,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.24"
+BRIDGE_VERSION = "10.1.0-dev.25"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -871,6 +872,7 @@ def action_context(data, campaign, scene):
             "combat":narrative_context(encounter_state(data), None, campaign),
             "campaign_clock":clock_reading(data.get("campaignClock")),
             "exploration":exploration_context(data,campaign),
+            "supplies":public_survival(data.get("campaignClock")),
             "geography":atlas_planning_context(data,campaign,scene),
             **({"establishment":shop,"shopkeeper":keeper} if keeper else {}),
             **({"displayed_item":item} if item else {})}
@@ -1394,6 +1396,8 @@ def planned_progress(data, steps, *, resume=False):
             result = market_reply(campaign,scene)
         elif kind == "geography":
             result = atlas_read(data,campaign,step)
+        elif kind == "supplies":
+            result = action_error(supply_answer(public_survival(data.get("campaignClock"))))
         elif kind == "exploration":
             context = exploration_context(segment,campaign)
             discoveries = context.get("known_discoveries",[])
@@ -1937,6 +1941,12 @@ def gm_segment(data, *, is_ooc, verified=None):
                           + ". Describe confirmed exploration and discoveries. Do not invent a check, encounter "
                             "outcome, new mechanical discovery, or the passage of time. Keep the party's possessions, "
                             "means of travel and chosen actions exactly as established.")
+    supplies = public_survival(data.get("campaignClock"))
+    if supplies:
+        system_prompt += ("\nVerified Foundry provisions: " + json.dumps(supplies,ensure_ascii=False)
+                          + ". Describe only confirmed intake, fatigue and Subsist outcomes. Atlas settlements and "
+                            "water features can suggest where to ask about resupply. Do not promise merchant stock, "
+                            "drinkable water, expenditure, damage, or elapsed time without confirmation.")
     clock = clock_reading(data.get("campaignClock"))
     if clock:
         visible = active_deadlines(data["campaignClock"], clock["tick"])

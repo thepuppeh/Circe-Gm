@@ -2,7 +2,7 @@
 
 I started Circe because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules, and let me wander off the obvious path. Eventually I'd like her to run a living world that keeps going when the party is somewhere else. Right now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the story.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.24/Circe-GM-v10.1.0-dev.24-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.25/Circe-GM-v10.1.0-dev.25-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
@@ -36,6 +36,8 @@ I can have one character Scout while another Searches. Those choices can change 
 
 A traveller, hazard or hostile encounter can interrupt a trip. I can play it out or start combat in Foundry, then carry on from the same spot. For now, I choose which creatures belong in the regional encounter roster. [Exploration guide](docs/EXPLORATION.md)
 
+If I want food and water to matter, I can turn on supplies in the World Map. It shows what we’re carrying, how far it’ll stretch, and who’s getting hungry, thirsty or fatigued. I can buy rations, refill waterskins or spend time foraging. There’s also a more detailed mode for tracking exertion and Hustle. [Supplies and survival guide](docs/SURVIVAL.md)
+
 ## A look at Circe
 
 ![Circe Control Panel showing its services](docs/screenshots/control-panel.png)
@@ -56,9 +58,9 @@ The Windows ZIP is for 64-bit Windows. You’ll need Python 3.10+, Ollama, and F
 
 Longer term, I’d like the wilderness to have its own creature populations, with encounters shaped by where those creatures live and move. I also want Circe to get better at telling the difference between a bit of atmosphere and a new fact about the party or the world.
 
-![Circe’s twelve-section roadmap, including exploration, encounters, and future wilderness simulation](docs/roadmap.png)
+![Circe’s twelve-section roadmap, including exploration, survival, and future wilderness simulation](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.24/Circe-Living-World-Roadmap-dev.24.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.25/Circe-Living-World-Roadmap-dev.25.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

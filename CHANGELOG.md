@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.25
+
+- Bridge `10.1.0-dev.25`, Foundry module `9.22.0`.
+- The World Map shows personal and shared provisions, trip estimates and shortage warnings. Survival is off by default. Standard tracks provisions and fatigue, and Detailed adds exertion and Hustle tracking.
+- Foundry ration uses and confirmed waterskin contents are spent as campaign time advances. The GM can pause for shortages. A purchased ration pack shows up in the supply count.
+- Circe tracks separate food and water deprivation, applies native Fatigued, and uses confirmed wake times for sleep-related fatigue. The GM handles deprivation damage and its healing restriction.
+- Subsist spends campaign time and rolls Survival or Society in Foundry. Water refills and unusual dietary needs still need GM confirmation.
+- I checked two days of travel, a restart, merchant resupply, both Subsist skills and an interrupted debit. Resume verified the inventory before crediting the meal. Skip kept the earlier receipt. [Supplies and survival guide](docs/SURVIVAL.md)
+
 ## v10.1.0-dev.24
 
 - Bridge `10.1.0-dev.24`, Foundry module `9.21.0`.

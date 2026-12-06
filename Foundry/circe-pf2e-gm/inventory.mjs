@@ -139,6 +139,9 @@ function transferPlan(actor, kind, fields, actors, encounterLoot) {
         || item.subitems?.length || item.contents?.size) {
         throw new Error("Use the native inventory sheet for invested, temporary, installed, loaded, or filled items.");
     }
+    if (item.getFlag?.("circe-pf2e-gm","supply")?.water>0 ||
+        item.slug==="rations" && item.system.uses?.value<item.system.uses?.max)
+        throw new Error("Resolve the contents of the filled waterskin or opened ration pack before transferring it.");
     checkBulk(target, item, quantity);
     const payer = trade ? target : null;
     let price = 0;

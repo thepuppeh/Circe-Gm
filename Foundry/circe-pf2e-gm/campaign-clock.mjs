@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {activityLimits,advanceTarget,calendarDefinition,checkedDuration,clockLabel,dateAt,dateSeconds,dueEvents,publicEvents,recoverAdvance}
+import {activityLimits,advanceTarget,calendarDefinition,checkedDuration,clockLabel,DAY,dateAt,dateSeconds,dueEvents,publicEvents,recoverAdvance}
   from "./campaign-calendar.mjs";
 import {makeJourney,recordJourneyAdvance,travelState} from "./geographic-journey.mjs";
 import {changeIntervention} from "./gm-intervention.mjs";
@@ -7,6 +7,11 @@ import {explorationOf,explorationPace,planExploration,publicExploration,recordEx
   visitExplorationSite} from "./exploration.mjs";
 import {foundryExplorationParty,nativeExplorationXP,readExplorationMembers,readEncounterActors} from "./exploration-foundry.mjs";
 import {viewedEncounter} from "./combat.mjs";
+import {configureSupplyRules,deprivation,fatigueRequired,forecastSupplies,nextDeprivation,nextSleepDeadline,planSupplyDay,
+  recordExertion,recordIntake,recordSubsist,recordSupplyDay,sleepDeadline,SUBSIST_SECONDS,setSupplyProfile,
+  supplyBoundary,supplyMember,survivalState} from "./survival.mjs";
+import {confirmSupply,readSupplyStocks,reconcileSupplyFatigue,rollSubsist,spendNativeSupply,survivalParty,
+  validateSubsist,verifiedSupplySpend} from "./survival-foundry.mjs";
 
 const MODULE="circe-pf2e-gm";
 const endpoint="http://127.0.0.1:38765/tester";
@@ -35,6 +40,7 @@ export function registerClock() {
   game.settings.register(MODULE,"geographyTravelDefaults",{scope:"world",config:false,type:Object,default:{}});
   game.settings.register(MODULE,"publicExploration",{scope:"world",config:false,type:Object,default:{},
     onChange:()=>Hooks.callAll("circe.exploration")});
+  game.settings.register(MODULE,"publicSurvival",{scope:"world",config:false,type:Object,default:{}});
 }
 
 export function travelDefaults() {return game.settings.get(MODULE,"geographyTravelDefaults") ?? {};}
@@ -91,7 +97,9 @@ export function clockSnapshot() {
     const geographyDefaults=travelDefaults();
     const {snapshot,withheld,position}=game.settings.get(MODULE,"publicExploration")??{};
     const verifiedGeography=geography??position;
+    const supplies=game.settings.get(MODULE,"publicSurvival");
     return {...display,revision,events,geographyDefaults,geographyWithheld:geographyWithheld||withheld===true,exploration:snapshot,
+      ...(supplies?.mode ? {supplies} : {}),
       geography:verifiedGeography && {...verifiedGeography,...geographyDefaults}};
   } catch {return undefined;}
 }
@@ -136,6 +144,10 @@ export function explorationSite(state) {
 }
 
 export function journeyPace(state) {
+  const blocked=survivalParty(state.exploration).filter(actor=>actor.fatigued &&
+    state.exploration?.actors[actor.id] && state.exploration.actors[actor.id].kind!=="steady");
+  if (state.journey?.status==="underway" && blocked.length)
+    throw Error(blocked.map(actor=>actor.name).join(", ")+" must travel steadily while Fatigued.");
   return explorationPace(state.exploration,state.journey,readExplorationMembers(state.exploration));
 }
 
@@ -240,12 +252,37 @@ function mirrorExploration() {
   });
 }
 
+export function supplyOverview(state,tick=worldTick(),duration=0) {
+  const survival=state.survival;
+  if (!survival || survival.mode==="disabled") return {};
+  const party=survivalParty(state.exploration);
+  const data=forecastSupplies(survival,party,readSupplyStocks(party),tick,duration);
+  const people=party.map(actor=>{
+    const member=survival.members[actor.id];
+    return {name:actor.name,fatigued:actor.fatigued,
+      hungry:member?.foodSince!=null,thirsty:member?.waterSince!=null,
+      ...(survival.mode==="detailed" ? {effort:member?.effort??0,hustle:member?.hustle??0} : {})};
+  });
+  return {mode:survival.mode,...data,people,...(survival.lastCheck ? {lastCheck:survival.lastCheck} : {})};
+}
+
+async function publishSupplies(state) {
+  let duration=0;
+  try {if (state.journey?.status==="underway") duration=journeyDuration(state);}
+  catch { /* The current pace can be blocked by a native condition. */ }
+  const {shortages,...publicState}=supplyOverview(state,worldTick(),duration);
+  if (shortages) publicState.shortages=shortages.map(({name,missing,unknown})=>({name,missing,unknown}));
+  if (JSON.stringify(game.settings.get(MODULE,"publicSurvival"))!==JSON.stringify(publicState))
+    await game.settings.set(MODULE,"publicSurvival",publicState);
+}
+
 async function save(doc,state) {
   if (state.operation && state.operation.status!=="issued")
     state.receipts={...state.receipts,[state.operation.id]:state.operation};
   await doc.setFlag(MODULE,"clock",state);
   readGeography(state);
   await publishExploration();
+  await publishSupplies(state);
   mirrorExploration();
   await publish(state);
   Hooks.callAll("circe.clock");
@@ -256,6 +293,171 @@ function ticket(state,key,intent,reason,category) {
     id:foundry.utils.randomID()});
 }
 
+function supplyIntervention(state) {
+  const survival=state.survival;
+  if (!survival || survival.mode==="disabled" || state.intervention?.current) return false;
+  const now=worldTick();
+  if (survival.pending) {
+    ticket(state,survival.pending.id,"Review interrupted supply operation",
+      "Compare the inventory, conditions or native check with the recorded attempt. Circe will not repeat an uncertain operation.","unverified");
+    return true;
+  }
+  const due=survival.next===now ? [] : survivalParty(state.exploration).flatMap(actor=>deprivation(survival,actor,now)
+    .filter(need=>need.due).map(need=>({...need,id:actor.id,name:actor.name})));
+  if (due.length) {
+    survival.damage=due;
+    const actions=due.map(need=>need.name+" · "+(need.unknown ? "verify Constitution" :
+      need.damage+" "+(need.kind==="water"?"dehydration":"starvation")+" damage. Prevent healing this damage until sufficient intake."));
+    ticket(state,"supply-damage:"+now,"Review deprivation in Foundry",actions.join(" "), "unsupported");
+    return true;
+  }
+  if (survival.next<now) {
+    ticket(state,"supply-time:"+now,"Reconcile the campaign clock and supplies",
+      "Foundry advanced past a supply boundary outside confirmed Circe time. Review meals and missed consequences before resuming.","ambiguous");
+    return true;
+  }
+  return false;
+}
+
+async function settleSupplyDay(doc,state) {
+  const survival=state.survival,now=worldTick();
+  if (!survival || survival.mode==="disabled" || survival.pending || survival.next!==now || activeCombat() ||
+      state.intervention?.current || !clockGM()) return;
+  const party=survivalParty(state.exploration);
+  const plan=planSupplyDay(survival,party,readSupplyStocks(party),now);
+  const pending={id:"supply-day:"+now,kind:"daily",plan};
+  survival.pending=pending;
+  await save(doc,state);
+  for (const change of plan.changes) {
+    if (!clockGM() || activeCombat() || worldTick()!==now) throw Error("Authority, combat or time changed during supply consumption.");
+    await spendNativeSupply(change);
+  }
+  await finishSupplyDay(survival,plan);
+  survival.pending=null;
+  const shortages=plan.rows.filter(row=>row.missing.length||row.unknown.length);
+  if (shortages.length && (survival.pause||shortages.some(row=>row.unknown.length))) {
+    const names=shortages.map(row=>row.name+" ("+[...row.missing,...row.unknown].join(", ")+")");
+    ticket(state,pending.id,"Review insufficient provisions",names.join(", ")+
+      " need provisions or a GM decision. Restocking alone does not count as a meal.","ambiguous");
+  }
+  await save(doc,state);
+}
+
+async function finishSupplyDay(survival,plan) {
+  recordSupplyDay(survival,plan);
+  for (const row of plan.rows) {
+    const member=supplyMember(survival,row.id),actor=game.actors.get(row.id);
+    if (!actor?.isOwner || !clockGM()) throw Error("Check who can update the affected actor’s Fatigued condition.");
+    await reconcileSupplyFatigue(actor,member,fatigueRequired(member));
+  }
+}
+
+export function updateSurvival(kind,input={}) {
+  return serialized(async()=>{
+    const doc=await journal({create:true}),state=stateOf(doc),now=worldTick();
+    const survival=state.survival??=survivalState(now);
+    if (activeCombat() || survival.pending || state.operation?.status==="issued")
+      throw Error("Finish the current combat or pending clock operation first.");
+    const actor=input.actor?game.actors.get(input.actor):null;
+    const eligible=actor && survivalParty(state.exploration).some(row=>row.id===actor.id);
+    if (kind==="settings") configureSupplyRules(survival,input,now);
+    else if (!eligible) throw Error("Choose a member of the travelling party.");
+    else if (kind==="profile") {
+      setSupplyProfile(survival,actor.id,input.food,input.water,input.sleepExempt);
+      const member=supplyMember(survival,actor.id);
+      await reconcileSupplyFatigue(actor,member,fatigueRequired(member));
+    }
+    else if (kind==="stock") await confirmSupply(actor,input.item,input);
+    else if (kind==="intake") {
+      const member=supplyMember(survival,actor.id);
+      recordIntake(member,input.need,now);
+      if (input.need==="food" && input.shelter) member.subsistFatigue=false;
+      await reconcileSupplyFatigue(actor,member,fatigueRequired(member));
+    } else if (kind==="sleep") {
+      const member=supplyMember(survival,actor.id);
+      member.awakeSince=now;
+      member.sleepFatigue=false;
+      await reconcileSupplyFatigue(actor,member,fatigueRequired(member));
+    } else throw Error("Choose a supported supply action.");
+    await save(doc,state);
+  });
+}
+
+function startSubsist(state,input,now) {
+  const survival=state.survival;
+  if (!survival || survival.mode==="disabled" || survival.task)
+    throw Error("Enable survival and resolve the previous Subsist attempt.");
+  if (state.journey?.status==="underway" && input.skill==="society")
+    throw Error("Use Society in a settlement. This journey is still underway.");
+  const people=survivalParty(state.exploration), actor=game.actors.get(input.actor);
+  if (!people.some(row=>row.id===actor?.id)) throw Error("Choose a member of the travelling party.");
+  const member=supplyMember(survival,actor.id);
+  const stat=validateSubsist(actor,input,member,now);
+  const guests=[...new Set(input.guests??[])].filter(id=>id!==actor.id && people.some(row=>row.id===id));
+  survival.task={actor:actor.id,name:actor.name,skill:input.skill,dc:input.dc,rankAtStart:stat.rank,
+    guests,water:input.water===true,afterExploration:member.effort>0,penaltyUntil:member.penaltyUntil,
+    forager:input.skill==="survival"&&actor.itemTypes.feat.some(item=>item.slug==="forager"),target:now+SUBSIST_SECONDS};
+  member.subsisted=now;
+  return survival.task.target;
+}
+
+async function finishSubsist(doc,state) {
+  const survival=state.survival,task=survival?.task,now=worldTick();
+  if (!task || task.target!==now || state.remaining || state.operation?.kind!=="subsist") return;
+  const actor=game.actors.get(task.actor);
+  survival.pending={id:"subsist:"+state.operation.id,kind:"subsist"};
+  await save(doc,state);
+  if (!clockGM() || activeCombat() || worldTick()!==now) throw Error("Authority, combat or time changed during Subsist.");
+  const degree=await rollSubsist(actor,task,now);
+  const fed=recordSubsist(survival,task,degree,now);
+  for (const id of new Set([task.actor,...fed])) {
+    const member=supplyMember(survival,id);
+    await reconcileSupplyFatigue(game.actors.get(id),member,fatigueRequired(member));
+  }
+  survival.task=null;
+  survival.pending=null;
+  if (survival.lastCheck.degree===0)
+    ticket(state,"subsist-failure:"+state.operation.id,"Review the Subsist critical failure",
+      "The native check found nothing and applied the weekly Subsist penalty. Determine what additional trouble occurred.","unsupported");
+  await save(doc,state);
+}
+
+async function settleSleep(doc,state) {
+  const survival=state.survival,now=worldTick();
+  if (survival.pending || state.intervention?.current || activeCombat() || !clockGM()) return;
+  const due=survivalParty(state.exploration).filter(actor=>{
+    const deadline=sleepDeadline(survival,actor);
+    return deadline!==null&&deadline<=now;
+  });
+  if (!due.length) return;
+  survival.pending={id:"supply-sleep:"+now,kind:"sleep",people:due.map(actor=>actor.id)};
+  await save(doc,state);
+  for (const actor of due) {
+    if (!clockGM() || activeCombat() || worldTick()!==now) throw Error("Authority, combat or time changed during fatigue application.");
+    const member=supplyMember(survival,actor.id);
+    member.sleepFatigue=true;
+    await reconcileSupplyFatigue(game.actors.get(actor.id),member,true);
+  }
+  survival.pending=null;
+  await save(doc,state);
+}
+
+async function finishSurvivalAdvance(doc,state) {
+  if (!state.survival || state.survival.mode==="disabled" || state.intervention?.current) return;
+  try {
+    await finishSubsist(doc,state);
+    await settleSupplyDay(doc,state);
+    await settleSleep(doc,state);
+    if (supplyIntervention(state)) await save(doc,state);
+  } catch (error) {
+    console.warn("Circe supply operation requires review",error);
+    supplyIntervention(state);
+    if (!state.intervention?.current) ticket(state,"supply-error:"+worldTick(),"Review the supply operation",
+      "Check the actual party supplies and native results before continuing.","unverified");
+    await save(doc,state);
+  }
+}
+
 function reconcile(state) {
   let changed=false;
   if (state.operation?.status==="issued") {
@@ -263,6 +465,8 @@ function reconcile(state) {
     recordJourneyAdvance(state,state.operation);
     recordExploration(state,state.operation);
     visitExplorationSite(state,state.operation);
+    if (state.survival?.mode!=="disabled" && state.survival)
+      recordExertion(state.survival,survivalParty(state.exploration),state.operation);
     changed=true;
     if (state.operation.status==="review") ticket(state,state.operation.id,"Review the interrupted clock advance",
       "Check Foundry’s current time. Resume keeps that time and clears the uncertain advance.", "unverified");
@@ -275,7 +479,7 @@ function reconcile(state) {
     ticket(state,blocker.id,blocker.title,"This event is due. Resolve it in Foundry, then Resume, or Skip it.","unsupported");
     changed=true;
   }
-  return changed;
+  return supplyIntervention(state)||changed;
 }
 
 export function refreshClock() {
@@ -290,7 +494,12 @@ export function refreshClock() {
     mirrorExploration();
     if (!doc) return;
     if (reconcile(state)) await save(doc,state);
-    else await publish(state);
+    else {
+      await publish(state);
+      await publishSupplies(state);
+    }
+    if (state.operation?.status==="complete" && state.operation.kind!=="adjust" && state.operation.target===worldTick())
+      await finishSurvivalAdvance(doc,state);
   }).catch(error=>console.warn("Circe calendar reconciliation",error));
 }
 
@@ -369,9 +578,38 @@ export function interveneClock(kind,id) {
         state.operation.actual=worldTick();
         state.remaining=null;
       }
+      const survival=state.survival;
+      if (survival?.pending?.id===current.key) {
+        if (survival.pending.kind==="daily" && survival.next===survival.pending.plan.tick) {
+          const plan=survival.pending.plan;
+          if (kind==="intervention-resume") {
+            if (!plan.changes.every(verifiedSupplySpend))
+              throw Error("Match the planned consumption to the current native inventory, or Skip the unverified meal.");
+            await finishSupplyDay(survival,plan);
+          } else survival.next=plan.tick+DAY;
+        }
+        if (survival.pending.kind==="subsist") survival.task=null;
+        if (survival.pending.kind==="sleep")
+          for (const id of survival.pending.people) supplyMember(survival,id).sleepFatigue=true;
+        survival.pending=null;
+      }
+      if (survival && current.key.startsWith("supply-time:")) {
+        survival.next=worldTick()+DAY;
+        survival.task=null;
+        state.remaining=null;
+      }
+      if (survival && current.key.startsWith("supply-damage:")) {
+        for (const need of survival.damage??[]) {
+          const member=supplyMember(survival,need.id);
+          if (member[need.kind+"Since"]!=null) member[need.kind+"DamageAt"]=worldTick();
+        }
+        survival.damage=null;
+      }
       reconcile(state);
     }
     await save(doc,state);
+    if (!state.intervention?.current && state.operation?.status==="complete" && state.operation.kind!=="adjust" &&
+        state.operation.target===worldTick()) await finishSurvivalAdvance(doc,state);
   });
 }
 
@@ -381,6 +619,7 @@ export function discardRemainingTime() {
     if (!doc || !state.remaining) return;
     if (state.intervention?.current) throw Error("Resolve the open GM decision first.");
     state.remaining=null;
+    if (state.survival) state.survival.task=null;
     await save(doc,state);
   });
 }
@@ -445,6 +684,7 @@ export function advanceClock(request) {
       throw Error("Set up the calendar and use a valid clock operation.");
     const doc=existing ?? await journal({create:true});
     if (reconcile(state)) await save(doc,state);
+    if (!state.intervention?.current && request.kind!=="adjust") await finishSurvivalAdvance(doc,state);
     if (state.intervention?.current) throw Error("Resolve the open GM decision before advancing the clock.");
     if (!request.resume && state.remaining && request.kind!=="adjust")
       throw Error("Continue or discard the interrupted activity before starting another.");
@@ -456,13 +696,20 @@ export function advanceClock(request) {
         !Number.isSafeInteger(request.minutes) || request.minutes<1 || request.minutes>480))
       throw Error("The journey changed. Select up to eight hours of confirmed travel.");
     const party=kind==="journey" || kind==="exploration" ? foundryExplorationParty(state.exploration) : [];
-    const pace=journey ? explorationPace(state.exploration,journey,readExplorationMembers(state.exploration)) : null;
-    const intended=request.resume ? carry?.target : explicit ? request.target : journey ?
+    const pace=journey ? journeyPace(state) : null;
+    const intended=request.resume ? carry?.target : explicit ? request.target : kind==="subsist" ?
+      startSubsist(state,request.subsist??{},now) : journey ?
       now+Math.min(request.minutes*60,travelTiming(journey,pace),pace.limit) : now+checkedDuration(config,kind,request.minutes);
     if (!Number.isSafeInteger(intended) || intended===now || request.resume && intended<now)
       throw Error("There is no remaining time to advance. Review the current date.");
     displayTime(intended,config);
     let target=advanceTarget(state.events,now,intended,{interrupt:!explicit});
+    const survival=state.survival, supplyActors=survival && survival.mode!=="disabled" ? survivalParty(state.exploration) : [];
+    if (!explicit) {
+      target=supplyBoundary(survival,now,target);
+      target=nextDeprivation(survival,supplyActors,now,target);
+      target=nextSleepDeadline(survival,supplyActors,now,target);
+    }
     const site=kind==="exploration" || kind==="journey" ? explorationSite(state) : null;
     let explorationPlan,environment;
     if (site && state.exploration && target>now) {
@@ -498,12 +745,14 @@ export function advanceClock(request) {
       recordJourneyAdvance(state,operation);
       recordExploration(state,operation);
       visitExplorationSite(state,operation);
+      recordExertion(survival,supplyActors,operation);
     } catch (error) {
       operation.status="review";
       ticket(state,operation.id,"Review the clock advance",error.message,"unverified");
     }
     reconcile(state);
     await save(doc,state);
+    if (!explicit && operation.status==="complete") await finishSurvivalAdvance(doc,state);
     return operation;
   });
 }
@@ -511,4 +760,8 @@ export function advanceClock(request) {
 for (const hook of ["updateWorldTime","updateUser","ready"]) Hooks.on(hook,()=>{
   Hooks.callAll("circe.clock");
   refreshClock();
+});
+
+for (const hook of ["createItem","updateItem","deleteItem"]) Hooks.on(hook,item=>{
+  if (item.parent?.type==="character" && game.ready) refreshClock();
 });

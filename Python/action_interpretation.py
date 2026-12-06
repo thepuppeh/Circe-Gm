@@ -10,7 +10,7 @@ from pf2e_checks import climb_plan
 from scene_protocol import SPEECH
 
 
-READ_ONLY = {"inventory", "shop", "market", "geography", "exploration"}
+READ_ONLY = {"inventory", "shop", "market", "geography", "exploration", "supplies"}
 OPERATIONS = (NATIVE - READ_ONLY) | {"check", "move"}
 NARRATIVE = {"dialogue", "routine"}
 CONTROLS = {"clarify", "blocked", "lookup", "cancel_pending"}
@@ -42,7 +42,9 @@ SCHEMA = {
 
 PROMPT = """Interpret one player turn as ordered intentions for a Pathfinder GM. Return JSON, without prose or outcomes.
 Use three paths. Dialogue and routine are safe narrative intentions and need no source reference when alone.
-Inventory, shop, market, geography and exploration are reads. Exploration reads refer to confirmed discoveries,
+Inventory, shop, market, geography, exploration and supplies are reads. Use supplies for remaining food, water,
+deprivation, and provision estimates when a Foundry supplies report is available. Looking at provisions does not eat,
+drink, spend money, advance time, forage, or rest. Exploration reads refer to confirmed discoveries,
 recorded exploration activities and the confirmed encounter itself. A question about evidence recorded at a site is not
 a request for the contents of the character's inventory. Speech addressed to an encounter participant is dialogue.
 Use geography for questions about mapped places, nearby settlements,
@@ -84,7 +86,8 @@ Action tags guide classification without conferring consent, feasibility or know
 """ + json.dumps({**CATALOG, "dialogue": "Speech without an authoritative read or an operation.",
                   "market": "Read the established settlement business registry.",
                   "geography": "Read the imported atlas. No character, scene, clock or journey changes.",
-                  "exploration": "Read the known exploration record, including discovered evidence."}, ensure_ascii=False)
+                  "exploration": "Read the known exploration record, including discovered evidence.",
+                  "supplies": "Read the verified provisions report."}, ensure_ascii=False)
 
 
 def source_range(step, tokens, edges):
@@ -131,6 +134,8 @@ def response_schema(context):
     schema = deepcopy(SCHEMA)
     if context.get("exploration"):
         groups.append(({"exploration"}, ("target", "clause", "span"), ()))
+    if context.get("supplies"):
+        groups.append(({"supplies"}, ("clause", "span"), ()))
     if context.get("pending"):
         groups.append(({"cancel_pending"}, (), ()))
     else:
@@ -386,6 +391,8 @@ Requests for the quantity or description of the bound character's own possession
 Asking to be told counts, even when the player does not say they look through their belongings.
 Questions about a confirmed discovery or its recorded evidence are exploration reads. Do not equate mentioning an item
 with asking about possession. Questions about the current activity of an encounter participant are ordinary dialogue.
+Use supplies for the party's food and water, projected provisions, and deprivation or fatigue in the survival report.
+The supplies category cannot fulfill any proposed purchase, use or passage of time.
 If answers_pending is true but the reply does not supply the requested detail for the original action, decline all proposals.
 For clarification, require that the answer is necessary for progress and concerns the player's intent, target or approach.
 The GM owns procedure, merchant stock, prices and world facts.
@@ -535,6 +542,7 @@ def interpret(chat, model, text, context, *, retrieve=None, think=False, observe
                                       "inventory":context.get("inventory",[])[:32],
                                       "geography":context.get("geography"),
                                       "exploration":context.get("exploration"),
+                                      "supplies":context.get("supplies"),
                                       "conversation": (scene or {}).get("conversation", [])}
                 ambiguous_read = any(step["kind"] == "shop" and not (step.get("item") or step.get("stock_kind"))
                                      for step in proposed)

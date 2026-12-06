@@ -3,6 +3,7 @@ import {advanceClock,changeJourney,clockGM,clockState,displayTime,interveneClock
   travelDefaults,worldTick} from "./campaign-clock.mjs";
 import {travelState} from "./geographic-journey.mjs";
 import {renderIntervention} from "./gm-intervention.mjs";
+import {renderSupplies} from "./survival-ui.mjs";
 
 const svgNS="http://www.w3.org/2000/svg";
 let panel;
@@ -130,7 +131,7 @@ function openMap() {
     route=await geo("route",{destination:selected.id,from:state.geographicPosition.point,style:routeType.value,
       pace:pace.value,method:method.value,speed:speed.valueAsNumber,radius:radius.valueAsNumber,
       approaches:approaches.checked,avoid});
-    draw();
+    await refresh();
     const type=route.style!=="mapped" ? "Estimated" : route.legs.some(leg=>!leg.edge) ?
       "Mapped with estimated approaches" : "Mapped";
     const crossings=route.unverified_crossings ?? [];
@@ -237,6 +238,10 @@ function openMap() {
     }
     if (state.intervention?.current) renderIntervention(progress,state.intervention.current,
       (kind,id)=>run(async()=>{await interveneClock(kind,id);await refresh();}),{waiting:false});
+    renderSupplies(progress,state,(parent,label,operation)=>button(parent,label,async()=>{
+      await operation();
+      await refresh();
+    }),route?.seconds);
     draw();
   }
   async function load() {
