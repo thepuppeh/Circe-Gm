@@ -128,6 +128,15 @@ class GeographyTests(unittest.TestCase):
         self.assertIn("Approved wilderness estimate to Ferny",travel)
         self.assertIn("31.1100° latitude",travel)
 
+    def test_journey_departure_only_comes_from_confirmed_public_projection(self):
+        on_road = {"position":[12,5],"location":None,"departure":"West Quay","destination":"Flintgate",
+                   "remainingKm":15,"remainingSeconds":3600,"routeType":"mapped"}
+        self.assertIn("from West Quay to Flintgate",geography_answer(geography_context(on_road),topic="journey"))
+        arrived = {"position":[12,5],"location":"Flintgate","departure":"West Quay"}
+        answer = geography_answer(geography_context(arrived),topic="position")
+        self.assertIn("The confirmed journey from West Quay ended here",answer)
+        self.assertNotIn("West Quay",geography_answer(geography_context({"position":[12,5],"location":"Flintgate"}),topic="position"))
+
     def test_settlement_approaches_are_opt_in_and_river_intersections_need_review(self):
         destination=feature("target","Spire","town",[.031,0])
         road=feature("track","Track","road",[[0,0],[.0309,0]],"LineString")

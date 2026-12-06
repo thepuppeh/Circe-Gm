@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {activityLimits,advanceTarget,calendarDefinition,checkedDuration,clockLabel,DAY,dateAt,dateSeconds,dueEvents,publicEvents,recoverAdvance}
+import {activityLimits,advanceTarget,calendarDefinition,checkedDuration,clockLabel,DAY,dateAt,dateSeconds,dueEvents,publicEvents,recoverAdvance,TREAT_WOUNDS_MINUTES}
   from "./campaign-calendar.mjs";
-import {makeJourney,recordJourneyAdvance,travelState} from "./geographic-journey.mjs";
+import {makeJourney,publicJourneyDeparture,recordJourneyAdvance,travelState} from "./geographic-journey.mjs";
 import {changeIntervention} from "./gm-intervention.mjs";
 import {explorationOf,explorationPace,planExploration,publicExploration,recordExploration,travelTiming,
   visitExplorationSite} from "./exploration.mjs";
@@ -334,7 +334,7 @@ function readGeography(state) {
   geographyWithheld=Boolean(pos && (pos.private || pos.location?.visibility==="hidden" ||
     journey?.route.destination.visibility==="hidden"));
   geography=pos && !geographyWithheld ?
-    {location:pos.location?.name ?? null,position:pos.point,
+    {location:pos.location?.name ?? null,position:pos.point,departure:publicJourneyDeparture(state.journey,pos),
       ...(journey ? {destination:journey.route.destination.name,remainingSeconds:seconds,paceBlocked:seconds===undefined,
         remainingKm:journey.route.km-travelState(journey).km,routeType:journey.route.style,
         estimatedApproaches:journey.route.style==="mapped" && journey.route.legs.some(leg=>!leg.edge)} : {})} : undefined;
@@ -815,7 +815,8 @@ export function changeJourney(action,route) {
     if (action==="cancel") {
       if (state.journey?.status==="underway") state.journey.status="cancelled";
     } else if (action==="start") {
-      state.journey=makeJourney(foundry.utils.randomID(),route,state.geographicPosition.point,worldTick());
+      const {point,location}=state.geographicPosition;
+      state.journey=makeJourney(foundry.utils.randomID(),route,point,worldTick(),location);
       state.journey.private=state.geographicPosition.private || state.geographicPosition.location?.visibility==="hidden" ||
         route.destination.visibility==="hidden";
     } else throw Error("Unknown journey action.");
@@ -959,6 +960,29 @@ export function advanceClock(request) {
     if (!explicit && operation.status==="complete") await finishSurvivalAdvance(doc,state);
     return operation;
   });
+}
+
+export async function advanceMedicineTime(started,id) {
+  const duration=TREAT_WOUNDS_MINUTES*60, expected=started+duration;
+  if (worldTick()!==started) throw Error("The time changed during Treat Wounds. Review the native roll and elapsed time.");
+  if (!clockConfig().mode) {
+    await game.time.advance(duration);
+    if (worldTick()!==expected) throw Error("Foundry did not verify the ten-minute Medicine activity.");
+    return;
+  }
+  // Use the ordinary clock path so meals, fatigue and timed events are settled
+  // even when a Medicine activity is the action crossing their boundary.
+  for (let segment=0;segment<10;segment++) {
+    const operation=await advanceClock({id:"medicine-"+id+"-"+segment,before:worldTick(),
+      kind:"medicine",minutes:TREAT_WOUNDS_MINUTES,resume:segment>0});
+    const state=await clockState();
+    if (operation.status==="complete" && !state.intervention?.current) {
+      if (operation.target===expected && worldTick()===expected) return;
+      if (state.remaining?.kind==="medicine" && state.remaining.target===expected && worldTick()===operation.target) continue;
+    }
+    break;
+  }
+  throw Error("Treat Wounds was interrupted. Resolve the Campaign Clock prompt and review the recorded Medicine roll before applying its effect.");
 }
 
 for (const hook of ["updateWorldTime","updateUser","ready"]) Hooks.on(hook,()=>{

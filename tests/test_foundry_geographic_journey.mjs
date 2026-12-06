@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {makeJourney,recordJourneyAdvance,travelState} from "../Foundry/circe-pf2e-gm/geographic-journey.mjs";
+import {makeJourney,publicJourneyDeparture,recordJourneyAdvance,travelState} from "../Foundry/circe-pf2e-gm/geographic-journey.mjs";
 
 const route={style:"mapped",destination:{id:"inn",name:"Inn",visibility:"known"},legs:[
   {from:[179,0],to:[-179,0],seconds:120,km:2},
@@ -29,4 +29,18 @@ test("rerouting starts at the confirmed party position and rejects stale geometr
   const journey=makeJourney("new",route,[179,0],0);
   recordJourneyAdvance({journey},{journey:"old",progress:0,status:"complete",before:0,target:180});
   assert.equal(journey.spent,0);
+});
+
+test("the verified departure survives arrival and restart but an old or hidden departure stays private",()=>{
+  const origin={id:"quay",name:"West Quay",visibility:"known"};
+  const journey=makeJourney("j",route,[179,0],180,origin);
+  const state={journey};
+  assert.equal(publicJourneyDeparture(journey,{location:origin}),"West Quay");
+  recordJourneyAdvance(state,{journey:"j",progress:0,before:180,target:360,status:"complete"});
+  const restored=structuredClone(state);
+  assert.equal(publicJourneyDeparture(restored.journey,restored.geographicPosition),"West Quay");
+  assert.equal(publicJourneyDeparture(restored.journey,{location:{id:"other"}}),undefined);
+  assert.equal(publicJourneyDeparture({...restored.journey,private:true},restored.geographicPosition),undefined);
+  assert.equal(publicJourneyDeparture({...restored.journey,origin:{...origin,visibility:"hidden"}},restored.geographicPosition),undefined);
+  assert.equal(publicJourneyDeparture(makeJourney("old",route,[179,0],180),{location:origin}),undefined);
 });

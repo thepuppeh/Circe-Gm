@@ -194,8 +194,10 @@ export function executeMedicine(plan,id,stillValid) {
       await target.setFlag(MODULE,"vitality",JSON.stringify(state));
     }
     if (kind==="treat") {
-      await game.time.advance(600);
-      if (game.time.worldTime<plan.started+600) throw Error("Foundry did not advance ten minutes.");
+      const {advanceMedicineTime}=await import("./campaign-clock.mjs");
+      await advanceMedicineTime(plan.started,id);
+      if (!stillValid() || JSON.stringify(vitality(target))!==JSON.stringify(before))
+        throw Error("The patient changed during Treat Wounds. Review the recorded roll before applying its effect.");
       if ((result.heal || result.damage) && !roll.effect)
         throw Error("The Treat Wounds check is recorded. Match its native effect card to the patient before applying HP changes.");
     }

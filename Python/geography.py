@@ -431,10 +431,11 @@ def geography_answer(atlas, target="", origin="",topic="route"):
             return "There is no confirmed public journey underway."
         mode=("Approved wilderness estimate" if atlas["route_type"]=="wilderness" else
               "Mapped roads with approved estimated approaches" if atlas.get("estimated_approaches") else "Mapped road journey")
+        departure = f" from {atlas['departure']}" if atlas.get("departure") else ""
         if atlas.get("pace_blocked"):
-            return (f"{mode} to {atlas['destination']}. About {atlas['remaining_km']:.2f} km remain. "
+            return (f"{mode}{departure} to {atlas['destination']}. About {atlas['remaining_km']:.2f} km remain. "
                     "Choose a usable exploration pace before estimating the rest of the trip.")
-        return (f"{mode} to {atlas['destination']}. About {atlas['remaining_km']:.2f} km and "
+        return (f"{mode}{departure} to {atlas['destination']}. About {atlas['remaining_km']:.2f} km and "
                 f"{moving_time(atlas['remaining_seconds'])} of moving time remain. The party is still en route.")
     if topic=="position":
         point=atlas.get("position")
@@ -451,6 +452,8 @@ def geography_answer(atlas, target="", origin="",topic="route"):
             answer+=f" Map boundary overlap on the imported layers: {names}."
         if atlas.get("destination"):
             answer+=" "+geography_answer(atlas,topic="journey")
+        elif atlas.get("departure") and atlas.get("location"):
+            answer+=f" The confirmed journey from {atlas['departure']} ended here."
         return answer
     places=atlas.get("places",[])
     chosen=matching_places(atlas,target) if target else places
@@ -544,6 +547,8 @@ def geography_context(value):
         position = coord(value.get("position"))
         location = label(value["location"]) if value.get("location") is not None else None
         context = {"position": position, "location": location}
+        if value.get("departure") is not None:
+            context["departure"]=label(value["departure"])
         radius,speed=value.get("radius"),value.get("speed")
         if type(radius) in (int,float) and 1 <= radius <= 100000:
             context["radius"]=radius

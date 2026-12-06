@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.27
+
+- Bridge `10.1.0-dev.27`, Foundry module `9.24.0`.
+- All six core Phase 4E milestones are complete. That covers the campaign clock and calendar, geography and travel, exploration and encounters, supplies and survival, camping and daily preparations, and integrated adventures.
+- Treat Wounds uses the campaign clock when configured. Supply boundaries and interrupting events are checked before the Medicine roll's effects are applied. If treatment stops, the GM reviews the saved roll and time without repeating the check.
+- Public journey context keeps the confirmed departure while travelling and after arrival. Earlier saves without a recorded departure continue to work.
+- Foundry inventory claims and receipts remain available while Circe is generating narration. SQLite still rejects overlapping claims and duplicate transfers.
+- Verified two native adventures and a separate return route, covering solo and small-party play, autonomous spellcasting, rewards, a supply shortage, and rest and journey recovery after restarts.
+- Combined questions, unsupported narration details, and some date and encounter-history queries still need work in Phase 4F. Crash recovery during native writes and non-GM automation requests remain unverified. [Integrated adventure checks](docs/INTEGRATED-EXPLORATION.md)
+
 ## v10.1.0-dev.26
 
 - Bridge `10.1.0-dev.26`, Foundry module `9.23.0`.

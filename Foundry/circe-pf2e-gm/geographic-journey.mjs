@@ -2,7 +2,7 @@
 const point=value=>Array.isArray(value) && value.length===2 && Number.isFinite(value[0]) &&
   Number.isFinite(value[1]) && Math.abs(value[0])<=180 && Math.abs(value[1])<=90;
 
-export function makeJourney(id,route,start,departure) {
+export function makeJourney(id,route,start,departure,location) {
   const legs=route?.legs;
   if (!point(start) || !Array.isArray(legs) || !legs.length || legs.length>2500 ||
     !["mapped","wilderness"].includes(route.style) || typeof route.destination?.name!=="string" ||
@@ -13,7 +13,15 @@ export function makeJourney(id,route,start,departure) {
     throw Error("The measured route does not match the party’s current position.");
   const seconds=legs.reduce((sum,leg)=>sum+leg.seconds,0);
   if (!Number.isSafeInteger(seconds) || seconds<1) throw Error("The route has an invalid duration.");
-  return {id,route:{...route,seconds},started:departure,spent:0,status:"underway"};
+  const origin=location?.id&&location.name ? {id:location.id,name:location.name,visibility:location.visibility} : null;
+  return {id,route:{...route,seconds},started:departure,origin,spent:0,status:"underway"};
+}
+
+export function publicJourneyDeparture(journey,position) {
+  if (!journey?.origin || journey.private || position?.private || journey.origin.visibility==="hidden") return undefined;
+  if (journey.status==="underway" || (journey.status==="arrived" &&
+      position?.location?.id===journey.route.destination.id)) return journey.origin.name;
+  return undefined;
 }
 
 export function travelState(journey) {

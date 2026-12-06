@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Dates are labels on Foundry's world ticks. No wall-clock time enters this module.
 export const DAY=86400;
+export const TREAT_WOUNDS_MINUTES=10;
 export const activityLimits=Object.freeze({
   conversation:[1,15],exploration:[10,240],wait:[10,1440],rest:[480,480],
   travel:[60,1440],downtime:[480,10080],
@@ -78,6 +79,7 @@ export function parseDate(value) {
 }
 
 export function durationLimits(config,kind) {
+  if (kind==="medicine") return {suggested:TREAT_WOUNDS_MINUTES,ceiling:TREAT_WOUNDS_MINUTES,fixed:true};
   const [suggested,ceiling]=activityLimits[kind] ?? [];
   if (!suggested) throw Error("Choose a supported timed activity.");
   const limit=config?.limits?.[kind];
@@ -89,7 +91,7 @@ export function durationLimits(config,kind) {
 export function checkedDuration(config,kind,minutes) {
   const limits=durationLimits(config,kind);
   if (!integer(minutes,1,limits.ceiling) || limits.fixed && minutes!==limits.suggested)
-    throw Error(limits.fixed ? `Recorded rest lasts ${limits.suggested} minutes.` : `Enter 1–${limits.ceiling} minutes.`);
+    throw Error(limits.fixed ? `This activity takes ${limits.suggested} minutes.` : `Enter 1–${limits.ceiling} minutes.`);
   return minutes*60;
 }
 

@@ -27,6 +27,8 @@ test("rollovers use authoritative seconds regardless of midnight, year or leap c
 
 test("activity caps allow estimates while rest uses its fixed duration",()=>{
   assert.equal(checkedDuration({}, "rest",480),480*60);
+  assert.equal(checkedDuration({limits:{medicine:1}}, "medicine",10),600);
+  assert.throws(()=>checkedDuration({}, "medicine",9),/10 minutes/);
   assert.throws(()=>checkedDuration({}, "rest",60),/480/);
   assert.throws(()=>checkedDuration({limits:{travel:30}}, "travel",31),/1–30/);
   assert.throws(()=>checkedDuration({}, "inventory",3),/supported/);

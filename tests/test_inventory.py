@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 from concurrent.futures import ThreadPoolExecutor
+import json
+from threading import Thread
 from unittest.mock import patch
+from urllib.request import Request, urlopen
 
 from test_retrieval import MemoryFixture
 import circe_bridge
@@ -51,6 +54,29 @@ class InventoryHistoryTests(MemoryFixture):
         with self.assertRaisesRegex(ValueError, "No matching"):
             self.memory.inventory_history.record(payload)
         self.assertEqual(self.memory.recent("freight"), [])
+
+    def test_native_inventory_requests_are_served_while_narration_holds_the_bridge_lock(self):
+        server = circe_bridge.BridgeServer(("127.0.0.1", 0), circe_bridge.TesterHandler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def post(action, inventory):
+            payload = {**inventory, "actor":"Hero", "hp":1, "maxHp":2, "potions":0, "action":action}
+            request = Request(f"http://127.0.0.1:{server.server_port}/tester", json.dumps(payload).encode(),
+                              {"Content-Type":"application/json", "Origin":"http://localhost:30000"})
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        first = self.payload()
+        second = self.payload("purchase-00000000002")
+        with patch.object(circe_bridge, "MEMORY", self.memory), server.command_lock:
+            self.assertTrue(post("inventory-begin", first)["claimed"])
+            self.assertIn("open", post("inventory-begin", second)["error"])
+            self.assertTrue(post("inventory-receipt", first)["recorded"])
+            self.assertTrue(post("inventory-receipt", first)["duplicate"])
+            self.assertTrue(post("inventory-begin", second)["claimed"])
+            self.assertTrue(post("inventory-close", second)["closed"])
 
     def test_native_healing_roll_is_one_receipt_and_cannot_record_overhealing(self):
         healing = {"rolled":8, "before":17, "after":18, "max":18, "message_id":"abcdefghijk12345"}

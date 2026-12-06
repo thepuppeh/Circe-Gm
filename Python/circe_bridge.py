@@ -50,7 +50,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.26"
+BRIDGE_VERSION = "10.1.0-dev.27"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -2485,6 +2485,22 @@ class TesterHandler(BaseHTTPRequestHandler):
             return self.send_result(result)
         if not RULESET.accepts_payload(data):
             return self.send_error(400)
+        if data.get("action") in {"inventory-begin", "inventory-close", "inventory-receipt"}:
+            # Foundry can confirm or reconcile a transaction while narration is running.
+            # SQLite already serializes claims and rejects duplicate receipts.
+            action = data["action"]
+            try:
+                request_trace.log("inventory_ledger", operation=action, transaction=data.get("transaction_id"),
+                                  receipt=data.get("receipt"))
+                if MEMORY is None:
+                    result = {"error":"Campaign memory unavailable."}
+                else:
+                    ledger = MEMORY.inventory_history
+                    result = {"inventory-begin":ledger.begin, "inventory-close":ledger.close,
+                              "inventory-receipt":ledger.record}[action](data)
+            except (OSError, sqlite3.Error, ValueError) as error:
+                result = {"error":str(error)}
+            return self.send_result(result)
         if data.get("action") == "native-outcome":
             request_trace.log("native_outcome", kind=str(data.get("kind"))[:40],
                               result=str(data.get("result"))[:1000])
@@ -2526,18 +2542,6 @@ class TesterHandler(BaseHTTPRequestHandler):
             request_trace.log("merchant_link", npc=data.get("npc"), actor_id=data.get("merchant_id"), result=result)
         elif action == "shop-window":
             result = current_shop_window(data)
-        elif action in {"inventory-begin", "inventory-close", "inventory-receipt"}:
-            try:
-                request_trace.log("inventory_ledger", operation=action, transaction=data.get("transaction_id"),
-                                  receipt=data.get("receipt"))
-                if MEMORY is None:
-                    result = {"error":"Campaign memory unavailable."}
-                else:
-                    ledger = MEMORY.inventory_history
-                    result = {"inventory-begin":ledger.begin, "inventory-close":ledger.close,
-                              "inventory-receipt":ledger.record}[action](data)
-            except (OSError, sqlite3.Error, ValueError) as error:
-                result = {"error":str(error)}
         elif action == "action-plan-next":
             result = resume_action_plan(data)
         elif action == "check-result":
