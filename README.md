@@ -1,24 +1,34 @@
 # Circe GM
 
-I started Circe because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules, and let me wander off the obvious path. Eventually I'd like her to run a living world that keeps going when the party is somewhere else. Right now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the story.
+Circe is a local AI gamemaster for Pathfinder 2e. I started her because I wanted a GM that could remember a campaign from one session to the next and run it using the actual game rules. The bigger idea is a world where people and places keep changing even when the party is somewhere else. For now, Circe narrates the game and Foundry VTT handles the mechanics.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.29/Circe-GM-v10.1.0-dev.29-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.30/Circe-GM-v10.1.0-dev.30-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
-## What she can do now
+## What Circe does
 
-**Remember the campaign.** She keeps track of NPCs, conversations, and past events. I can ask how a fight ended and what time it is in the same message. If the record is missing, she can still answer the clock question. I can look up a rule in my own PDFs or export notes to Obsidian. Private GM notes stay out of player-facing replies.
+### Campaign memory and rules
 
-**Make it my own.** I can use ComfyUI for portraits and scenery, keep favourites, or restore earlier versions. The Windows Control Panel runs the bridge, checks services, and keeps test and live profiles separate. I can pick local models for narration, planning, and memory.
+Circe remembers NPCs, conversations, discoveries, and past encounters. She can answer several questions in one turn, using the campaign record for what happened and Foundry for things like current HP and inventory. Private GM notes stay out of player replies. Campaign notes can be exported to Obsidian.
 
-### A trip with Circe
+Rules lookup searches your local PDFs and shows the book and page when it finds a possible match. It can also show a house rule you've entered. [Rules lookup guide](docs/RULES-ADJUDICATION.md)
 
-**Stock up and pick a road.** I can buy rations and equipment from a merchant who remembers what’s in stock. I bring my own map data, pick a destination in the World Map, and approve estimated stretches where the roads run out. The route and the campaign clock keep their place between sessions. I can use Golarion’s calendar or make my own. [World Map and import guide](docs/WORLD-MAP.md)
+### Combat and magic
 
-**See what happens on the way.** One character can Scout while another Searches, with secret checks in Foundry and discoveries Circe can remember. A traveller, hazard, or deadline can stop the trip. If I turn on survival, she uses the party’s actual rations and water and warns me when we’re running low. [Exploration guide](docs/EXPLORATION.md) · [Survival guide](docs/SURVIVAL.md)
+Circe runs supported enemy turns in Foundry. Enemies move, attack, reload, and cast spells from their sheets. Creature lore can influence their tactics and when they retreat. Players can pause for reactions, and the GM can take over when a rule needs a decision. Foundry handles initiative, movement, conditions, damage, dying, and recovery.
 
-**Fight, recover, and carry on.** Circe can run supported enemy turns in Foundry. Enemies move, attack, reload, and cast spells from their sheets. Creature lore helps shape their tactics and morale. I can pause for a reaction or take over when a ruling is needed. After the fight I can award XP, claim loot, and spend time treating wounds before heading back to the road. [Combat walkthrough](docs/COMBAT-SMOKE-TEST.md)
+Spellcasting supports targeting, saves, damage, healing, and some ongoing effects. After a fight, Circe can track the outcome and help manage XP and loot. Medicine actions use Foundry. [Combat guide](docs/COMBAT-SMOKE-TEST.md)
 
-**Stop for the night.** I can camp alone, assign rotating watches, or rest in a room we’ve found. If something wakes us up, Circe saves the sleep we’ve already had. Recovery and daily preparations happen separately, and I still choose my spells on the Foundry sheet. We can pick up the same route in the morning. [Rest and Camp guide](docs/REST-CAMP.md) · [Integrated adventure test notes](docs/INTEGRATED-EXPLORATION.md)
+### Travel, supplies, and rest
+
+The World Map plans routes from imported geography. Where the road data runs out, Circe marks the estimated stretches. Journeys and the campaign clock keep their place between sessions. The clock uses Golarion’s calendar or a custom one and can track deadlines.
+
+Circe handles exploration activities such as scouting and searching, including secret checks and persistent discoveries. With survival enabled, she tracks actual food and water, warns the party when supplies are low, and can pause travel. Shops keep their stock between visits.
+
+The Rest and Camp panel supports solo camps, group watches, and interrupted rest. Recovery and daily preparations are separate, so players still choose their prepared spells on the Foundry sheet. [World Map](docs/WORLD-MAP.md) · [Exploration](docs/EXPLORATION.md) · [Survival](docs/SURVIVAL.md) · [Rest and Camp](docs/REST-CAMP.md)
+
+### Artwork and setup
+
+Circe can make portraits and scenery through ComfyUI, with saved versions for artwork you want to keep. The Windows Control Panel starts the bridge, checks services, and keeps test and live profiles separate. Narration, planning, and memory can use different local models.
 
 ## A look at Circe
 
@@ -28,25 +38,23 @@ I started Circe because I wanted a proper local AI gamemaster for Pathfinder 2e.
 
 ![Circe Combat Actions showing a targeted Strike in Foundry](docs/screenshots/combat.png)
 
-## How it fits together
+## Getting started
 
-**Ollama** runs the AI locally and **Python** connects it to Foundry. **SQLite** saves the campaign, optional **LanceDB** helps find older memories by meaning, **Obsidian** shows exported notes, and **ComfyUI** makes artwork. You bring your own models, rulebooks, and Foundry licence.
+You’ll need 64-bit Windows for the packaged Control Panel, Python 3.10+, Ollama, and Foundry VTT with PF2e. I’d start with a small model on 16 GB of RAM. Larger models and artwork are more comfortable with 32 GB and a compatible GPU. [Installation guide](INSTALL.txt)
 
-## Want to try it?
+Ollama runs the models locally, and a Python bridge connects them to Foundry. SQLite stores the campaign, with optional LanceDB for semantic memory search. Obsidian and ComfyUI are optional. Bring your own models, rulebooks, and Foundry licence. There’s no paid cloud AI subscription to set up.
 
-The Windows ZIP is for 64-bit Windows. You’ll need Python 3.10+, Ollama, and Foundry VTT with PF2e. I tested this release in Foundry 14. I’d start with a small model and **16 GB of RAM**, or aim for **32 GB** for larger models and artwork. A compatible GPU helps. [Installation guide](INSTALL.txt)
+## Where it stands
 
-## What’s next?
+This is still a prerelease. Circe can misread unusual actions, choose a poor discretionary DC, or miss the right rulebook page. In dev.30, the public rules lookup shows pages to check while the GM makes the ruling. Shopping and travel panels are the paths I’d use when a chat request needs to work reliably. [Combined-query notes](docs/COMBINED-QUERIES.md) · [Rules test notes](docs/RULES-ADJUDICATION.md)
 
-All six core exploration milestones are in place. In dev.29 I worked on getting Circe to handle several questions in a turn and let quiet moments play out. She can still miss a price, give current HP when I ask about healing from last night, or need an NPC’s name again. Some emotes still get a status reply, and freeform narration can invent details about my character. I still use the panels for shopping and travel. Crash recovery partway through a native write needs more testing. [Combined-query notes](docs/COMBINED-QUERIES.md)
+Longer term, I’d like the wilderness to have its own creature populations and see how that changes the stories that come out of it.
 
-Longer term, I’d like the wilderness to have its own creature populations and see how that changes the stories we find on the road.
+![Circe’s twelve-section development roadmap](docs/roadmap.png)
 
-![Circe’s twelve-section roadmap, including exploration, survival, camping, and future wilderness simulation](docs/roadmap.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.30/Circe-Living-World-Roadmap-dev.30.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.29/Circe-Living-World-Roadmap-dev.29.png)
-
-If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
+If you’d like to try Circe, talk about the project, or see where it goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 
 [Gameplay guide](docs/GAMEPLAY.md) · [Control Panel](CONTROL-PANEL.md) · [Technical notes](docs/TECHNICAL.md) · [Changelog](CHANGELOG.md)
 

@@ -13,7 +13,7 @@ import {eligibleMerchandise} from "./merchant-stock.mjs";
 import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.26.0";
+const MODULE_VERSION = "9.27.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -89,6 +89,14 @@ Hooks.once("init", () => {
         });
     }
     if (game.settings.registerMenu) registerModelMenu();
+    game.settings.register(MODULE_ID,"publicHouseRules",{
+        name:"Player-visible house rules",hint:"One rule per line. Circe can cite these in read-only rules answers.",
+        scope:"world",config:true,type:String,default:"",
+    });
+    game.settings.register(MODULE_ID,"ruleChallenges",{
+        name:"Established check challenges (JSON)",hint:"GM-authored challenge records. See the rules adjudication guide.",
+        scope:"world",config:true,type:String,default:"",
+    });
     game.settings.register(MODULE_ID,"pdfEvidence",{name:"Show PDF evidence",scope:"world",config:true,type:Boolean,default:true});
     game.settings.register(MODULE_ID,"automaticArtwork",{
         name:"Automatic artwork", hint:"Generate a portrait at a first meaningful encounter. Manual renders stay available.",
@@ -498,6 +506,56 @@ function nativeStatistic(actor, requested) {
     if (slug === "perception") return actor.perception ?? actor.system?.attributes?.perception;
     return entries.find(([key, stat]) => statisticSlug(stat?.slug ?? key) === slug)?.[1];
 }
+const DC_DEFENSES = ["fortitude", "reflex", "will", "perception", "stealth"];
+const CHECK_ACTION_OPTIONS = new Set(["climb", "balance", "seek", "lie", "make-an-impression", "request",
+    "recall-knowledge", "disable-a-device"].map(action => "action:" + action));
+const DC_BASES = new Set(["established challenge DC", "GM-adjudicated challenge-level DC",
+    "Foundry target statistic DC", "GM-adjudicated simple DC"]);
+
+function targetDC(actor, key) {
+    return (actor?.saves?.[key] ?? nativeStatistic(actor, key))?.dc?.value;
+}
+
+function adjudicationTargets(scene, actor) {
+    return (scene?.tokens?.contents ?? []).filter(token => !token.hidden && token.actor &&
+        token.actor.uuid !== actor?.uuid && (token.actor.type === "npc" || token.actor.type === "character"))
+        .slice(0,40).map(token => ({
+            id:token.uuid, name:token.name, dcs:Object.fromEntries(DC_DEFENSES.map(key => [key,targetDC(token.actor,key)])),
+        }));
+}
+
+function ruleChallenges(scene) {
+    const raw = game.settings.get(MODULE_ID,"ruleChallenges");
+    if (typeof raw !== "string" || raw.length > 20000) return [];
+    try {
+        const entries = JSON.parse(raw);
+        return Array.isArray(entries) ? entries.filter(entry => entry?.scene === scene?.id &&
+            typeof entry.name === "string" && entry.name.length <= 120).slice(0,40) : [];
+    } catch (error) {
+        if (raw.trim()) console.warn("Circe rules: invalid established challenge configuration", error.message);
+        return [];
+    }
+}
+
+function currentCheckTarget(actor, plan) {
+    if (!plan.native_target) return null;
+    const {id,statistic} = plan.native_target;
+    const scene = encounterScene(game);
+    const token = scene?.tokens?.contents?.find(item => item.uuid === id);
+    if (!DC_DEFENSES.includes(statistic) || !token?.actor || token.hidden || token.actor.uuid === actor.uuid
+            || targetDC(token.actor,statistic) !== plan.dc) {
+        throw new Error("The Foundry target or its DC changed. Review the unresolved attempt before rolling.");
+    }
+    // PF2e selects the active token from the supplied Actor. Verify the
+    // selected token is the same one used when the bridge offered the DC.
+    const nativeToken = token.actor.getActiveTokens(true,true).find(candidate =>
+        candidate.actor?.isOfType("army","creature","hazard"));
+    if (nativeToken?.uuid !== token.uuid) {
+        throw new Error("Foundry cannot bind this roll to the selected target token. Use the native action instead.");
+    }
+    return token.actor;
+}
+
 const CHECK_DEGREES = ["critical failure", "failure", "success", "critical success"];
 
 function basicCheckDegree(die, total, dc) {
@@ -508,14 +566,18 @@ function basicCheckDegree(die, total, dc) {
 
 async function nativeSkillCheck(actor, plan) {
     if (actor.type !== "character" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(plan.statistic) ||
-        ![10, 15, 20, 30, 40].includes(plan.dc) || !["public", "secret"].includes(plan.visibility)) {
+        !(DC_BASES.has(plan.dc_basis) ? Number.isInteger(plan.dc) && plan.dc >= 1 && plan.dc <= 100
+            : [10, 15, 20, 30, 40].includes(plan.dc)) || !["public", "secret"].includes(plan.visibility)) {
         throw new Error("Circe received an invalid PF2e skill check.");
     }
     const statistic = nativeStatistic(actor, plan.statistic);
     const check = typeof statistic?.roll === "function" ? statistic : statistic?.check;
     if (typeof check?.roll !== "function") throw new Error("This character has no native statistic for the requested check.");
-    const roll = await check.roll({dc:{value:plan.dc}, skipDialog:true, createMessage:false,
-        extraRollOptions:plan.roll_option === "action:climb" ? ["action:climb"] : [],
+    const target = currentCheckTarget(actor,plan);
+    const dc = target ? {value:plan.dc,slug:plan.native_target.statistic} : {value:plan.dc};
+    const roll = await check.roll({dc, skipDialog:true, createMessage:false,
+        ...(target ? {target} : {}),
+        extraRollOptions:CHECK_ACTION_OPTIONS.has(plan.roll_option) ? [plan.roll_option] : [],
         rollMode:plan.visibility === "secret" ? "blindroll" : "publicroll",
         messageMode:plan.visibility === "secret" ? "blind" : "public"});
     return roll ? nativeCheckResult(roll, plan, true) : null;
@@ -585,6 +647,7 @@ function waitForManualCheck(actor, plan) {
                 return;
             }
             try {
+                currentCheckTarget(actor,plan);
                 finish(nativeCheckResult(message.rolls[0], plan, message.flags.pf2e.context.dc != null));
             } catch (error) {
                 ui.notifications.warn(error.message);
@@ -607,7 +670,8 @@ async function confirmSkillCheck(actor, plan) {
     return foundry.applications.api.DialogV2.confirm({
         window:{title:"Circe PF2e check"},
         content:secret ? "<p>Continue with a secret PF2e check?</p>" :
-            "<p>Roll " + escapeChat(label) + " against DC " + plan.dc + "?</p><p>" + escapeChat(plan.reason ?? "") + "</p>",
+            "<p>Roll " + escapeChat(label) + " against DC " + plan.dc + "?</p><p>" +
+            escapeChat([plan.dc_basis, plan.reason].filter(Boolean).join(" · ")) + "</p>",
         rejectClose:false,
     });
 }
@@ -1402,6 +1466,7 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
     const combatSuggestions = game.user.isGM === true && game.users.activeGM?.id === game.user.id &&
         game.settings.get(MODULE_ID,"combatSuggestions") === true;
     const combatState = encounterSnapshot(viewedEncounter(game), scene?.id, actor, campaign);
+    const canAdjudicate = action === "gm" && game.user.isGM === true && game.users.activeGM?.id === game.user.id;
     const combatCandidates = combatSuggestions && combatState.state === "none" ?
         encounterCandidates(scene?.tokens?.contents ?? [], actor) : undefined;
     let response, request, indicator;
@@ -1417,6 +1482,9 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
                 inCombat: combatState.state === "active", combatState, combatCandidates, combatSuggestions,
                 gmControl:game.user.isGM === true && game.users.activeGM?.id === game.user.id,
                 campaignClock:action==="gm" ? clockSnapshot() : undefined,
+                publicHouseRules:action==="gm" ? game.settings.get(MODULE_ID,"publicHouseRules") : undefined,
+                ...(canAdjudicate ? {adjudicationTargets:adjudicationTargets(scene,actor),
+                    ruleChallenges:ruleChallenges(scene)} : {}),
                 chatInterpretation:game.settings.get(MODULE_ID,"chatInterpretation"), nativeRP,
                 merchandise:displayed,
                 clientVersion:MODULE_VERSION, action:continuation ? "action-plan-next" : action, text, history,
@@ -1460,6 +1528,16 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
             if (reply.action !== "reply" || typeof reply.text !== "string") return;
             if (reply.merchandise && actor) displayedMerchandise.set(actor.uuid,reply.merchandise);
             await say(formatChat(reply.text) + artHTML(reply.image), actor, reply.exchange);
+            if (reply.rules_intervention && canAdjudicate) {
+                const {category,intent,reason} = reply.rules_intervention;
+                const decision = await requestGMIntervention({
+                    key:JSON.stringify([campaign,actor?.uuid,intent,reason]),category,intent,reason,
+                });
+                if (decision === "intervention-resume" && actor) {
+                    const refreshed = testerSnapshot(actor);
+                    if (refreshed.character) ui.notifications.info("Foundry sheet refreshed. Circe will use the updated state on the next action.");
+                }
+            }
             if (reply.shop_window && actor) await openShop(actor,campaign,reply.shop_window);
             if (reply.encounter_proposal && combatSuggestions && !encounterChanged(combatBefore, actor)) {
                 await confirmEncounter(reply.encounter_proposal, actor, scene?.id);
@@ -1575,6 +1653,7 @@ async function sendToPython(action, text, continuation=null, nativeRP=false) {
             let result;
             try {
                 if (encounterChanged(combatBefore, actor)) throw new Error("The Foundry encounter changed.");
+                currentCheckTarget(actor, offered.check);
                 const mode = game.settings.get(MODULE_ID, "rollHandling");
                 if (mode === "manual") result = await waitForManualCheck(actor, offered.check);
                 else if (mode === "automatic" || await confirmSkillCheck(actor, offered.check)) {

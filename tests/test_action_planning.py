@@ -370,11 +370,12 @@ class PlannedTurnTests(MemoryFixture):
         self.assertEqual(self.memory.gameplay.pending("plan","Actor.hero")["original"],"I climb.")
 
     def test_failed_or_wrong_receipt_cannot_advance_equipment_then_check(self):
-        draw, jump = "She unslings the dagger", "then leaps the wide gap."
+        draw, climb = "She unslings the dagger", "then climbs the slippery wall."
         plan = envelope(step("draw",draw,item="Dagger"),
-                        step("check",jump,statistic="athletics",difficulty="trained",visibility="public",reason="wide gap"))
+                        step("check",climb,rule="climb",statistic="athletics",difficulty="trained",
+                             visibility="public",reason="slippery wall"))
         with patch.object(circe_bridge,"MEMORY",self.memory), patch.object(circe_bridge,"interpret",return_value=plan):
-            result = circe_bridge.gm_turn({**self.payload,"text":draw+", "+jump})
+            result = circe_bridge.gm_turn({**self.payload,"text":draw+", "+climb})
             self.assertEqual(result["command"],{"kind":"equip","fields":["owned"]})
             resume = {**self.payload,"plan_id":result["continuation"],"receipt_id":"unrelated"}
             self.assertIn("not been verified",circe_bridge.resume_action_plan(resume)["text"])

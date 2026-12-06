@@ -9,6 +9,8 @@ from memory_retrieval import event_terms, size
 from pf2e_checks import (BARE_RETRY, MECHANICAL_CLAIM, SIMPLE_DCS, SOCIAL_APPROACHES, check_statistics,
                          climb_plan, simple_dc, social_intent, statistic_slug)
 
+from rules_adjudication import resolve_check
+
 DRINK_POTION = re.compile(
     r"\s*I\s+(?:(?:try|attempt) to\s+)?(?:drink|quaff|consume|use)\s+"
     r"(?:(?:a|an|the|my|one)\s+)?(?:(?:minor\s+)?healing potion|potion of healing(?:\s*\(minor\))?|the potion)"
@@ -467,6 +469,12 @@ Hypothetical questions are not actual actions or changes to state.
                     "What do you say or offer to get the response you want?")
             visibility = plan.get("visibility")
             dc = simple_dc(plan)
+            ruling = None
+            if data.get("_rule_adjudication"):
+                native_rule = ("climb" if not plan.get("rule") and climb and climb["action"] == "check"
+                               and statistic == "athletics" else None)
+                ruling = resolve_check(plan, data, statistic, data.get("character"), native_rule=native_rule)
+                visibility, dc = ruling.visibility, ruling.dc
             actor_uuid = data.get("actor_uuid")
             if data.get("skillChecks") is not True or not isinstance(actor_uuid, str) or not actor_uuid.strip():
                 return explain("missing_client_contract",
@@ -478,6 +486,9 @@ Hypothetical questions are not actual actions or changes to state.
                 return explain("missing_statistic",
                     f"Foundry did not supply {statistic or 'the requested skill'} for the bound character. "
                     "Is the intended player character bound in Foundry? No roll was made.")
+            if ruling and ruling.blocker:
+                return {**explain("adjudication_required", ruling.blocker),
+                        "_adjudication_blocker": ruling.blocker}
             if dc is None:
                 if statistic in SOCIAL_APPROACHES:
                     return {**explain("planner_invalid_dc",
@@ -498,6 +509,12 @@ Hypothetical questions are not actual actions or changes to state.
                     check[key] = phrase.strip()[:120]
             if planner == "climb" or (structured and statistic == "athletics" and climb and climb["action"] == "check"):
                 check["roll_option"] = "action:climb"
+            if ruling:
+                check["dc_basis"] = ruling.basis
+                if ruling.roll_option:
+                    check["roll_option"] = ruling.roll_option
+                if ruling.native_target:
+                    check["native_target"] = ruling.native_target
             return {"action": "check", "check": check}
         if action != "reply":
             raise ValueError("Invalid GM action")

@@ -28,6 +28,7 @@
       "location_hierarchy.py",
       "location_labels.py",
       "lore_library.py",
+      "rules_adjudication.py",
       "memory_backup.py",
       "memory_evidence.py",
       "memory_retrieval.py",

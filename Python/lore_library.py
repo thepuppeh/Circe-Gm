@@ -21,6 +21,21 @@ character player gm circe campaign game room woman man person people
 now just next then very thing things something anything well like
 pathfinder pf2e pdf rule rules rulebook lore source sources book official canon reference references""".split())
 
+PUBLISHED_CORE = {"pzo12001": "Pathfinder Player Core", "pzo12002": "Pathfinder GM Core",
+                  "pzo12003": "Pathfinder Monster Core", "pzo12004": "Pathfinder Player Core 2",
+                  "pzo12007": "Pathfinder NPC Core"}
+
+
+def rules_edition(title, path):
+    key = normalized(title)
+    parts = {normalized(part) for part in Path(path).parts[:-1]}
+    if "remastered" in parts or re.search(r"\b(?:remaster(?:ed)?|player core|gm core|monster core|npc core)\b", key):
+        return "Remastered"
+    if "legacy" in parts or re.search(r"\b(?:core rulebook|game mastery guide|gamemastery guide|advanced player s? guide|bestiary)\b", key):
+        return "Legacy"
+    return "Edition unverified"
+
+
 RULES = (
     "player core", "gm core", "game mastery guide", "gamemastery guide",
     "monster core", "npc core", "impossible magic", "book of the dead",
@@ -103,6 +118,17 @@ def passage_match(text, query_terms):
     return len(found), phrase_hits, proximity
 
 
+def rule_excerpt(body, topic):
+    """Keep the text near the query match when the chapter block is long."""
+    words = body.split()
+    if len(body) <= 1250:
+        return body
+    wanted = tuple(dict.fromkeys(matching_term(word) for word in terms(topic)))
+    focus = [index for index,word in enumerate(words) if any(matching_term(token) in wanted for token in normalized(word).split())]
+    windows = [" ".join(words[max(0,index-30):index+95]) for index in focus]
+    return max(windows,key=lambda window:passage_match(window,wanted),default=body)[:1250]
+
+
 def chunks(text):
     # PDF text is retained per physical page, with overlap across long sections.
     # Remove common personalized PDF watermarks from passages before retrieval.
@@ -140,6 +166,9 @@ class LoreLibrary:
                     page INTEGER NOT NULL, body TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS passage_book ON passages(book_id);
+                CREATE TABLE IF NOT EXISTS pdf_scan_versions(
+                    path TEXT PRIMARY KEY, version INTEGER NOT NULL
+                );
                 CREATE VIRTUAL TABLE IF NOT EXISTS lore_fts USING fts5(
                     title, body, tokenize='porter unicode61 remove_diacritics 2'
                 );
@@ -198,18 +227,26 @@ class LoreLibrary:
             try:
                 stat = path.stat()
                 with self.connect() as db:
-                    prior = db.execute("SELECT * FROM books WHERE path=?", (rel.as_posix(),)).fetchone()
-                    if prior and prior["mtime"] == stat.st_mtime_ns and prior["size"] == stat.st_size and prior["category"] == category and not prior["error"]:
+                    prior = db.execute("SELECT books.*, pdf_scan_versions.version AS scan_version FROM books LEFT JOIN pdf_scan_versions USING(path) WHERE path=?", (rel.as_posix(),)).fetchone()
+                    if (prior and prior["mtime"] == stat.st_mtime_ns and prior["size"] == stat.st_size and (prior["category"] == category or
+                                  (category == "unclassified" and prior["category"] == "rules"
+                                   and prior["title"] in PUBLISHED_CORE.values()))
+                            and not prior["error"] and (category != "unclassified" or prior["scan_version"] == 1)):
                         db.execute("UPDATE books SET active=1 WHERE id=?", (prior["id"],))
                         skipped += 1
                         continue
                 self.last_message = f"Indexing {i}/{len(pdfs)} PDFs."
                 print(f"{self.last_message} {path.name}", flush=True)
+                title = path.stem
                 entries = []
                 empty = 0
                 with pymupdf.open(str(path)) as doc:
                     if doc.needs_pass:
                         raise ValueError("Password-protected PDF; unlock a local copy first.")
+                    metadata = normalized((doc.metadata or {}).get("title", ""))
+                    product = re.match(r"^(pzo1200[1-47])e?\b", metadata)
+                    if category in ("unclassified", "rules") and product and product[1] in PUBLISHED_CORE:
+                        category, title = "rules", PUBLISHED_CORE[product[1]]
                     total = len(doc)
                     for page in doc:
                         parts = chunks(page.get_text("text", sort=True))
@@ -221,13 +258,14 @@ class LoreLibrary:
                         VALUES(?,?,?,?,?,?,?,?,1,'') ON CONFLICT(path) DO UPDATE SET
                         title=excluded.title,category=excluded.category,mtime=excluded.mtime,size=excluded.size,
                         pages=excluded.pages,chunks=excluded.chunks,empty_pages=excluded.empty_pages,active=1,error=''""",
-                        (rel.as_posix(), path.stem, category, stat.st_mtime_ns, stat.st_size,total,len(entries),empty))
+                        (rel.as_posix(), title, category, stat.st_mtime_ns, stat.st_size,total,len(entries),empty))
+                    db.execute("INSERT OR REPLACE INTO pdf_scan_versions(path,version) VALUES(?,1)", (rel.as_posix(),))
                     bid = db.execute("SELECT id FROM books WHERE path=?", (rel.as_posix(),)).fetchone()[0]
                     db.execute("DELETE FROM lore_fts WHERE rowid IN (SELECT id FROM passages WHERE book_id=?)", (bid,))
                     db.execute("DELETE FROM passages WHERE book_id=?", (bid,))
                     for page, body in entries:
                         pid = db.execute("INSERT INTO passages(book_id,page,body) VALUES(?,?,?)", (bid,page,body)).lastrowid
-                        db.execute("INSERT INTO lore_fts(rowid,title,body) VALUES(?,?,?)", (pid,path.stem,body))
+                        db.execute("INSERT INTO lore_fts(rowid,title,body) VALUES(?,?,?)", (pid,title,body))
                 changed += 1
                 print(f"  {category}: {total} pages, {len(entries)} passages ({empty} without extractable text).", flush=True)
             except Exception as exc:
@@ -260,19 +298,19 @@ class LoreLibrary:
             lines.append("Unclassified PDFs are excluded from retrieval. Place them in Rules, Lore or GM Adventures.")
         return "\n".join(lines)
 
-    def search(self, query, context="", private=False, limit=5, adventure=None):
+    def search(self, query, context="", private=False, limit=5, adventure=None, *, rules_only=False):
         direct = terms(query,12)
         extra = [x for x in terms(context,12) if x not in direct][:6]
         all_terms = direct + extra
         if not all_terms:
             return []
-        allowed = ("private",) if private else ("rules","lore")
+        allowed = ("private",) if private else ("rules",) if rules_only else ("rules","lore")
         marks = ",".join("?" for _ in allowed)
         if private and not adventure:
             return []  # adventure sources require an explicitly selected adventure
         # Query constructed from escaped individual words; never arbitrary FTS syntax.
         expression = " OR ".join('"' + word + '"' for word in all_terms)
-        sql = f"""SELECT p.id,b.title,b.category,p.page,p.body,bm25(lore_fts,0.10,1.0) AS rank
+        sql = f"""SELECT p.id,b.title,b.category,b.path,p.page,p.body,bm25(lore_fts,0.10,1.0) AS rank
                 FROM lore_fts JOIN passages p ON p.id=lore_fts.rowid
                 JOIN books b ON b.id=p.book_id
                 WHERE lore_fts MATCH ? AND b.active=1 AND b.category IN ({marks})
@@ -295,7 +333,7 @@ class LoreLibrary:
             if required > 1 and not phrases and proximity < 0.10:
                 continue
             title_hits, _, _ = passage_match(r["title"], direct)
-            rank = 4*direct_hits + 3*phrases + 3*proximity + 0.35*extra_hits + 0.2*title_hits + min(1.0, -r["rank"])
+            rank = 4*direct_hits + 3*phrases + 3*proximity + 0.35*extra_hits + 0.2*title_hits + min(3.0 if rules_only else 1.0, -r["rank"])
             ranked.append((rank,r))
         results, seen = [], set()
         for score, r in sorted(ranked,key=lambda x:x[0],reverse=True):
@@ -304,10 +342,38 @@ class LoreLibrary:
                 continue
             seen.add(key)
             results.append({"book":r["title"], "category":r["category"], "pdf_page":r["page"],
-                            "passage":r["body"][:1700], "score":round(score, 3)})
+                            "passage":rule_excerpt(r["body"],query) if rules_only else r["body"][:1700], "score":round(score, 3),
+                            **({"edition": rules_edition(r["title"],r["path"])} if rules_only else {})})
             if len(results) >= limit:
                 break
         return results
+
+    def search_rules(self, query, topics=()):
+        """Retrieve across focused rule sections; interleave separate rule concepts."""
+        pools, seen_topics = [], set()
+        for topic in (*topics[:4], query):
+            key = tuple(terms(topic, 12))
+            if not key or key in seen_topics:
+                continue
+            seen_topics.add(key)
+            hits = self.search(topic, limit=12, rules_only=True)
+            if hits:
+                # A higher edition only wins among comparably relevant hits.
+                best = hits[0]["score"]
+                hits.sort(key=lambda hit: (
+                    hit["score"] >= best - 1.2 and hit["edition"] == "Remastered", hit["score"]),reverse=True)
+                pools.append(hits[:3])
+        selected, seen = [], set()
+        for rank in range(3):
+            for pool in pools:
+                if rank >= len(pool):
+                    continue
+                hit = pool[rank]
+                key = hit["book"], hit["pdf_page"]
+                if key not in seen:
+                    seen.add(key)
+                    selected.append(hit)
+        return selected
 
     def command(self,text):
         if re.fullmatch(r"\(\s*(?:lore|pdf)(?:\s+status)?\s*\)",text,re.I):

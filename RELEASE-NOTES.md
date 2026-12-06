@@ -1,11 +1,11 @@
-# Circe GM v10.1.0-dev.29
+# Circe GM v10.1.0-dev.30
 
-I wanted to ask Circe how the party was doing without sending a separate message for every detail. Now I can ask about water and rest in one turn, or get the time even if she can’t find a record of the fight I asked about. More of my quiet emotes made it to the narrator in testing. I also tightened the checks before she asks Foundry to change my equipment.
+This update is about giving the GM a better place to start when a rule comes up. Circe searches related topics in your local PDFs and shows the book and page. She can also show a house rule you've entered. I left automatic official-rule summaries out after they gave wrong answers in testing.
 
-I used live Ollama to compare how she understood the same turns across builds. For the native Foundry buy, sell, and failed purchase, I supplied fixed plans after Ollama missed the trade intent. Foundry handled the transfers and receipts. When the stock ran out, no money moved. Circe skipped the after-purchase balance check and still told me the time.
+Skill checks can use a target’s Foundry defense or a DC set for the scene. When Circe estimates a DC, she marks it as a ruling. She can still pick the wrong difficulty, miss the intended target, or ask for a check where one doesn’t belong. PDF search can still miss the right page.
 
-Shopping through chat is still experimental. She sometimes misses which price I’m asking for, answers a past recovery question with current HP, needs a name to clear up a reference, or reads a quiet emote as a status request. The shop and inventory panels are still how I’d handle important trades.
+I tested Climb and PDF lookup with live Ollama in Foundry. I used fixed proposals for the opposed check, Confirm and secret Manual rolls, and the GM handoff so I could test what happens once the intent is known.
 
-Grab the Windows ZIP to try it. The standalone Control Panel, full-size roadmap and checksums are in the downloads too.
+Grab the Windows ZIP to try it. The standalone Control Panel, full-size roadmap, and checksums are in the downloads too.
 
-[Windows setup](INSTALL.txt) · [Combined-query test notes](docs/COMBINED-QUERIES.md) · [Changelog](CHANGELOG.md)
+[Windows setup](INSTALL.txt) · [Rules lookup and test notes](docs/RULES-ADJUDICATION.md) · [Changelog](CHANGELOG.md)

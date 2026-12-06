@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.30
+
+- Bridge `10.1.0-dev.30`, Foundry module `9.27.0`.
+- Rules questions can look up several related topics across local PDFs. Circe prefers similarly relevant Remastered references and reports retrieved book titles and PDF pages for the GM to check. Automatic official-rule summaries are deferred after live tests still produced incorrect rulings.
+- Added a player-visible house rules setting and a separate GM configuration for scene-specific challenge DCs.
+- Supported skill checks can use a live Foundry target's defense or an established challenge DC. Discretionary simple and level-based DCs are labeled. Native modifiers, secret checks and the three roll modes still apply.
+- An unclear target can still block an opposed check, and the planner can miss a required check or offer one for an impossible action. PDF lookups can miss the relevant page. Use the native controls or make a GM ruling when needed.
+- When a rule or requirement needs GM adjudication, Circe can hand over the unresolved attempt without replaying it. Combat maneuvers and secondary effects still use native or manual controls. [Rules lookup and adjudication](docs/RULES-ADJUDICATION.md)
+
 ## v10.1.0-dev.29
 
 - Bridge `10.1.0-dev.29`, Foundry module `9.26.0`.

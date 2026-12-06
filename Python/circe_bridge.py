@@ -24,6 +24,7 @@ from campaign_clock import active_deadlines, clock_reading, duration_suggestion,
 from campaign_queries import NPC_FIELDS, RecentSubjects, deadline_answer, npc_answer, npc_view, vitality_answer
 from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
+from rules_adjudication import NO_VERIFIED_RULE, explain_rules, rules_references, rules_topics
 from creature_tactics import prepare_tactics
 from memory_evidence import decode_extraction
 from scene_protocol import SCENE_INSTRUCTIONS, SCENE_SCHEMA, SPEECH, checked_quote
@@ -51,7 +52,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.29"
+BRIDGE_VERSION = "10.1.0-dev.30"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -887,6 +888,9 @@ def action_context(data, campaign, scene):
             "currency":character.get("currency"), "statistics":check_statistics(data),
             "pending":dict(pending) if pending else None,
             "combat":narrative_context(encounter_state(data), None, campaign),
+            "rules_targets":[row["name"] for row in data["adjudicationTargets"][:40]
+                             if isinstance(row,dict) and isinstance(row.get("name"),str)]
+                             if isinstance(data.get("adjudicationTargets"),list) else [],
             "campaign_clock":clock_reading(data.get("campaignClock")),
             "exploration":exploration_context(data,campaign),
             "supplies":public_survival(data.get("campaignClock")),
@@ -894,6 +898,37 @@ def action_context(data, campaign, scene):
             "geography":atlas_planning_context(data,campaign,scene),
             **({"establishment":shop,"shopkeeper":keeper} if keeper else {}),
             **({"displayed_item":item} if item else {})}
+
+
+def rules_answer(query, data):
+    query = query[:600].strip()
+    model = MODELS.select(data.get("models"), fallback=True)["planner"]
+    try:
+        queries = rules_topics(chat, model, query) if LORE else []
+        sources = rules_references(LORE, query, queries, budget=budget("CIRCE_PDF_CONTEXT_CHARS", 5100))
+        request_trace.log("rules_references", topics=queries, sources=[
+            {key:row[key] for key in ("book", "pdf_page", "edition")} for row in sources])
+        return explain_rules(chat, model, query, sources, data.get("publicHouseRules"))
+    except (OSError, sqlite3.Error, ValueError, OllamaModelUnavailable) as error:
+        print(f"Rules lookup could not finish: {type(error).__name__}", flush=True)
+        return NO_VERIFIED_RULE
+
+
+def rules_intervention(intent, reason, data, *, category="unsupported"):
+    answer = action_error(reason + " No roll or resource change was made.")
+    if data.get("gmControl") is True:
+        references = []
+        if LORE is not None:
+            try:
+                references = LORE.search_rules(intent[:400])[:2]
+            except sqlite3.Error:
+                pass
+        sources = "; ".join(f"{row['book']} · PDF page {row['pdf_page']}" for row in references)
+        answer["rules_intervention"] = {
+            "category":category, "intent":"Adjudicate " + " ".join(intent.split())[:180],
+            "reason":reason + (f" References to review: {sources}" if sources else ""),
+        }
+    return answer
 
 
 def action_error(text):
@@ -1442,6 +1477,8 @@ def planned_progress(data, steps, *, resume=False):
                                   else "Foundry hasn’t supplied a confirmed campaign time.")
         elif kind == "deadlines":
             result = action_error(deadline_answer(data.get("campaignClock")))
+        elif kind == "rules":
+            result = action_error(rules_answer(step["evidence"], data))
         elif kind == "vitality":
             result = action_error(vitality_answer(data))
         elif kind == "npc-facts":
@@ -1493,7 +1530,10 @@ def planned_progress(data, steps, *, resume=False):
                                        action_id=action_id,scene=scene)
                 result = action_error(question)
         elif kind == "blocked":
-            result = gm_segment(segment, is_ooc=False)
+            if step.get("rule") == "unsupported":
+                result = rules_intervention(action_text, step["reason"], data)
+            else:
+                result = gm_segment(segment, is_ooc=False)
         elif kind == "move" and (target:=atlas_travel_destination(segment,campaign,step,scene)) is not None:
             destination=atlas_read(segment,campaign,{**step,"target":target}) if target else action_error(
                 "Choose the destination in the World Map so Circe can measure the journey.")
@@ -1817,6 +1857,9 @@ def gm_segment(data, *, is_ooc, verified=None):
     manual = manual_retrieval(campaign, text, data)
     if manual is not None:
         return {"action": "reply", "text": manual, "setting": True}
+    rules_request = re.fullmatch(r"\(\s*rules\s+([^()]{2,600}?)\s*\)", text, re.I) if is_ooc else None
+    if rules_request:
+        return action_error(rules_answer(rules_request[1], data))
     character_answer = RULESET.character_command(text, data)
     if character_answer is not None:
         return {"action": "reply", "text": character_answer, "setting": True}
@@ -1953,15 +1996,18 @@ def gm_segment(data, *, is_ooc, verified=None):
             if traversal and traversal["action"] != "reply":
                 return action_error("The route has an unresolved climbing obstacle. Say how you intend to cross it.")
             should_plan = not in_encounter and (not conversation if not planned else planned["kind"] == "check")
-            planned_check = ({key:planned[key] for key in ("statistic", "difficulty", "visibility", "target", "approach", "reason")
+            planned_check = ({key:planned[key] for key in ("statistic", "difficulty", "visibility", "target", "approach", "reason", "rule")
                               if key in planned} if planned and planned["kind"] == "check" else None)
             mechanical_reply = RULESET.mechanical_reply(
-                text, chat, {**data, "_planned_check":planned_check, "_planner":models["planner"], "_npc_social":npcs,
+                text, chat, {**data, "_planned_check":planned_check, "_rule_adjudication":planned_check is not None,
+                             "_planner":models["planner"], "_npc_social":npcs,
                              "_world_procedure":procedure,
                              "_conversation": {"partner":scene["conversation"][0],
                                                "topic":scene.get("conversation_topic", "")}
                              if scene and len(scene.get("conversation", [])) == 1 else None}, scene) if should_plan else None
             if mechanical_reply is not None:
+                if blocker := mechanical_reply.pop("_adjudication_blocker", None):
+                    return rules_intervention(text, blocker, data, category="ambiguous")
                 if mechanical_reply.pop("_resolved", False):
                     if pending:
                         gameplay.cancel(campaign, actor)
