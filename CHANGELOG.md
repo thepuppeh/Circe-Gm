@@ -2,6 +2,17 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.29
+
+- Bridge `10.1.0-dev.29`, Foundry module `9.26.0`.
+- Independent information requests can return together. A missing encounter outcome no longer has to block a confirmed answer about the clock or a character's HP.
+- Added reads for live HP, conditions and public deadlines, plus short-lived references for follow-up questions about recorded NPC facts.
+- A read about the result of a mechanical operation waits for that operation. Independent questions can still be answered when a native action fails.
+- A known map position no longer turns an emote into a map request. If a local roleplay draft introduces an unverified map detail, Circe gets one chance to describe the immediate scene again.
+- Equipment requests must independently confirm an actual carry-state change and match an item on the Foundry sheet before they can open a native handoff.
+- Natural commerce can still miss a committed trade or a price question. Questions about past recovery sometimes return current HP, and ambiguous NPC references or quiet emotes can still be misrouted.
+- Live Ollama benchmarks measured interpretation. Native Foundry checks used fixed planner proposals to verify a purchase, a sale, and a failed purchase that skipped its dependent read but kept an independent clock answer. [Combined query testing](docs/COMBINED-QUERIES.md)
+
 ## v10.1.0-dev.28
 
 - Bridge `10.1.0-dev.28`, Foundry module `9.25.0`.

@@ -21,6 +21,7 @@ from exploration import public_exploration, recall_discoveries, sync_discoveries
 from survival import public_survival, supply_answer
 from rest_camp import public_camp, camp_answer
 from campaign_clock import active_deadlines, clock_reading, duration_suggestion, mirror_schedule
+from campaign_queries import NPC_FIELDS, RecentSubjects, deadline_answer, npc_answer, npc_view, vitality_answer
 from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
 from creature_tactics import prepare_tactics
@@ -33,7 +34,7 @@ from merchant_profiles import (BUSINESSES, SPECIALIZATIONS, discover_merchant, e
                                linked_actor, link_merchant, reserve_merchant, settlement_capacity, specialization as merchant_profile)
 from location_hierarchy import referenced_places, settlement_record
 from action_planning import ACTION_TAGS, COMMERCE, NARRATION, NATIVE, key as action_key, resolve_reference
-from action_interpretation import NARRATIVE, OPERATIONS, READ_ONLY, interpret
+from action_interpretation import GEAR_OPERATIONS, NARRATIVE, OPERATIONS, READ_ONLY, interpret
 from pf2e_checks import check_statistics, climb_plan
 import circe_art
 from artwork_models import GPU
@@ -50,7 +51,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.28"
+BRIDGE_VERSION = "10.1.0-dev.29"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -60,6 +61,7 @@ LORE = None
 ARTWORK = circe_art.AutomaticArtwork()
 CHECKS = CheckHandoffs()
 ACTION_QUEUES = {}
+QUERY_SUBJECTS = RecentSubjects()
 PDF_CACHE = {}
 PDF_CACHE_TTL = 1800
 
@@ -1083,6 +1085,8 @@ def planned_inventory(step, context):
         return {"action":"inventory-status", "setting":True}
     if kind != "buy":
         owned = resolve_reference(item, context["inventory"])
+        if kind in GEAR_OPERATIONS and not owned:
+            return action_error("I couldn't match that equipment to a single item in your Foundry inventory.")
         item = owned.get("id") or owned["name"] if owned else item
     fields = [item]
     counterpart = ""
@@ -1366,7 +1370,23 @@ def current_shop_window(data):
 
 
 def independent_followups(steps):
-    return [step for step in steps if step["kind"] in READ_ONLY | NARRATIVE]
+    return [step for step in steps if step["kind"] in READ_ONLY | NARRATIVE and not step.get("after")]
+
+
+def combined_response(replies, result):
+    """Combine confirmed plain reads without flattening native handoffs or rich cards."""
+    bundle = [*replies, result]
+    if len(bundle) > 1 and all(reply.get("action") == "reply" and reply.get("setting")
+                               and reply.keys() <= {"action", "setting", "text"} for reply in bundle):
+        return action_error("\n\n".join(dict.fromkeys(reply["text"] for reply in bundle)))
+    return {**result, "prior_replies": replies}
+
+
+def public_npc_view(data, campaign, scene):
+    if not MEMORY:
+        return {"people":[], "named":[], "focus":[]}
+    actor = data.get("actor_uuid")
+    return npc_view(MEMORY, campaign, data["text"], scene, QUERY_SUBJECTS.get(campaign, actor, scene))
 
 
 def planned_progress(data, steps, *, resume=False):
@@ -1420,6 +1440,15 @@ def planned_progress(data, steps, *, resume=False):
             reading = clock_reading(data.get("campaignClock"))
             result = action_error(f"It is {reading['time']} on {reading['date']} ({reading['period']})." if reading
                                   else "Foundry hasn’t supplied a confirmed campaign time.")
+        elif kind == "deadlines":
+            result = action_error(deadline_answer(data.get("campaignClock")))
+        elif kind == "vitality":
+            result = action_error(vitality_answer(data))
+        elif kind == "npc-facts":
+            view = public_npc_view(data, campaign, scene)
+            answer, reference = npc_answer(view, step.get("target", ""), step.get("approach", "known"))
+            QUERY_SUBJECTS.remember(campaign, data.get("actor_uuid"), scene, reference)
+            result = action_error(answer)
         elif kind == "encounter-history":
             subject = step.get("target", "")
             latest = step.get("approach") == "latest" and not subject
@@ -1490,7 +1519,7 @@ def planned_progress(data, steps, *, resume=False):
             result["continuation"] = token
         if result.get("encounter_proposal"):
             return {**result, "prior_replies": replies}
-        stopped = bool(kind in OPERATIONS | {"blocked"} and result["action"] == "reply" and result.get("setting"))
+        stopped = bool(kind not in READ_ONLY and result["action"] == "reply" and result.get("setting"))
         if kind == "move" and remaining and result["action"] == "reply" and not stopped:
             latest = MEMORY.scenes.snapshot(campaign) if MEMORY else None
             arrived = False
@@ -1505,13 +1534,15 @@ def planned_progress(data, steps, *, resume=False):
                     result["text"] += "\nThe later attempts are held until arrival is confirmed."
         if stopped:
             followups = independent_followups(remaining)
+            if len(followups) < len(remaining):
+                result["text"] += "\nLater steps that need this result are still open."
             if followups:
                 next_result = planned_progress(data,followups)
-                return {**next_result,"prior_replies":[*replies,result,*next_result.get("prior_replies",[])]}
-            return {**result,"prior_replies":replies}
-        if (not remaining or result["action"] != "reply" or kind == "blocked"
-                or (result.get("setting") and kind not in {"shop","market"})):
-            return {**result,"prior_replies":replies}
+                preceding = next_result.pop("prior_replies", [])
+                return combined_response([*replies,result,*preceding], next_result)
+            return combined_response(replies, result)
+        if not remaining or result["action"] != "reply" or kind == "blocked":
+            return combined_response(replies, result)
         replies.append(result)
     return action_error("No supported action was found.")
 
@@ -1543,11 +1574,15 @@ def resume_action_plan(data):
         else:
             return action_error("Resolve the earlier action before continuing.")
     ACTION_QUEUES.pop(token, None)
-    fresh = {key:data[key] for key in ("character","actionActors","hp","maxHp","potions","inCombat","combatState","combatCandidates") if key in data}
+    fresh = {key:data[key] for key in ("character","actionActors","hp","maxHp","potions","inCombat",
+                                      "combatState","combatCandidates","campaignClock") if key in data}
     steps = independent_followups(row["steps"]) if failed else row["steps"]
     if not steps:
         return action_error("The later attempts remain open.")
-    return planned_progress({**previous, **fresh}, steps)
+    result = planned_progress({**previous, **fresh}, steps)
+    if failed and len(steps) < len(row["steps"]):
+        result.setdefault("prior_replies", []).insert(0, action_error("Later steps that need the earlier result are still open."))
+    return result
 
 
 def planned_turn(data):
@@ -1555,6 +1590,12 @@ def planned_turn(data):
     campaign = str(data.get("campaign") or "default")[:120]
     scene = MEMORY.scenes.snapshot(campaign) if MEMORY else None
     context = action_context(data,campaign,scene)
+    people = public_npc_view(data, campaign, scene)
+    context["npc_read"] = {**people, "people": [
+        {"id":person["id"], "name":person["name"], "aliases":person["aliases"],
+         "facts":{key:person["facts"][key] for key in NPC_FIELDS["known"] if key in person["facts"]}}
+        for person in people["people"]]}
+    context["vitality"] = vitality_answer(data)
     if context["pending"] and not MEMORY.gameplay.in_scope(context["pending"], scene):
         request_trace.log("clarification_out_of_scope", pending=context["pending"].get("action_id"),
                           scene=scene.get("id") if scene else None)
@@ -1581,7 +1622,7 @@ def planned_turn(data):
 
     def retrieve(query):
         if MEMORY:
-            public, _, _ = MEMORY.context(campaign, query, source="history",
+            public, _, _ = MEMORY.context(campaign, query, source="history", include_private=False,
                                           backend="lancedb" if data.get("retrievalBackend") == "lancedb" else "sqlite")
             return public
         return {}
@@ -1613,8 +1654,19 @@ def planned_turn(data):
     mechanical = any(step["kind"] in OPERATIONS - {"move"} for step in plan["steps"])
     if data.get("_regenerate") and any(step["kind"] not in NARRATION for step in plan["steps"]):
         return action_error("The revised plan needs a new player action before it can continue.")
-    return planned_progress({**data,"_exchange":uuid.uuid4().hex,"_exchange_input":data.get("_raw_action",text),
-                             "_exchange_mechanical":mechanical},plan["steps"],resume=plan["answers_pending"])
+    result = planned_progress({**data,"_exchange":uuid.uuid4().hex,"_exchange_input":data.get("_raw_action",text),
+                               "_exchange_mechanical":mechanical},plan["steps"],resume=plan["answers_pending"])
+    rejected = plan.get("rejected", [])
+    if rejected:
+        unresolved = list(dict.fromkeys(" ".join(text[slice(*entry["source"])].split())[:140]
+                                        for entry in rejected if entry.get("source")))
+        note = ("Still open: " + " / ".join(unresolved) if unresolved
+                else "Part of this request remains open.")
+        if result.get("action") == "reply" and result.get("setting") and "text" in result:
+            result["text"] += "\n\n" + note
+        else:
+            result.setdefault("prior_replies", []).append(action_error(note))
+    return result
 
 
 def gm_turn(data):
@@ -2231,7 +2283,6 @@ def gm_segment(data, *, is_ooc, verified=None):
                     "text":"Circe repeated a corrected passage. The scene was left unchanged."}
     if not reply:
         raise ValueError("Empty GM response")
-    request_trace.log("narration", text=reply, verified=verified, ooc=is_ooc)
     if not is_ooc and not in_encounter and verified is None and geography:
         current=str(geography.get("location") or "").casefold()
         remote=sorted({place["name"] for place in geography.get("places",[]) if place["name"].casefold()!=current})
@@ -2241,9 +2292,31 @@ def gm_segment(data, *, is_ooc, verified=None):
         if (remote or introduced) and atlas_narration_claim(models["planner"],text,reply):
             target=remote[0] if len(remote)==1 else ""
             request_trace.log("atlas_narration_guard", target=target, introduced=introduced)
-            if remote:
+            if planned and planned["kind"] in NARRATION:
+                # The interpreter already identified roleplay. A bad map claim in
+                # the draft is a narration error, not a request for a map answer.
+                try:
+                    replacement, references = extract_source_markers(chat(
+                        models["narration"], system_prompt + (
+                            "\nDescribe the immediate local scene. Use sensory details or NPC reactions. "
+                            "Avoid named places, bearings, routes, distance or travel claims."
+                        ), text, history=narrator_history, timeout=35, narration=True, options=options), published, text)
+                    if (replacement and narration_key(replacement) not in prior
+                            and not invents_player_agency(text, replacement)
+                            and not any(pattern.search(replacement) for pattern in retired)
+                            and not atlas_narration_claim(models["planner"],text,replacement)):
+                        reply, evidence = replacement, references
+                        request_trace.log("atlas_narration_retry", accepted=True)
+                    else:
+                        request_trace.log("atlas_narration_retry", accepted=False)
+                        return action_error("Circe couldn't describe the scene without an unconfirmed map detail.")
+                except (OSError, ValueError, TypeError):
+                    return action_error("Circe couldn't describe the scene without an unconfirmed map detail.")
+            elif remote:
                 return atlas_read(data,campaign,{"target":target})
-            return action_error("The narration tried to introduce an unconfirmed map detail. The scene and party position are unchanged.")
+            else:
+                return action_error("The narration tried to introduce an unconfirmed map detail. The scene and party position are unchanged.")
+    request_trace.log("narration", text=reply, verified=verified, ooc=is_ooc)
     if commercial_dialogue and has_stock_claim(models["planner"],reply):
         return action_error("Check the merchant's current stock or ask for a price before making a trade.")
     if not is_ooc and MECHANICAL_CLAIM.search(reply):

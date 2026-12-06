@@ -12,6 +12,7 @@
       "campaign_corrections.py",
       "campaign_gameplay.py",
       "campaign_memory.py",
+      "campaign_queries.py",
       "campaign_scene.py",
       "circe_art.py",
       "circe_bridge.py",

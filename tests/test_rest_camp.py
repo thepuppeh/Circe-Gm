@@ -36,4 +36,4 @@ class RestCampTests(unittest.TestCase):
         plan = interpret(model,"test","Did the last sleep count, or are we still waiting for the healing?",
                          {"camp":{"status":"resting"},"supplies":{"totals":{"water":1,"food":5}}})
         self.assertEqual([step["kind"] for step in plan["steps"]],["camp"])
-        self.assertEqual(model.call_args_list[1].args[1],STATUS_REVIEW_PROMPT)
+        self.assertTrue(model.call_args_list[1].args[1].startswith(STATUS_REVIEW_PROMPT))
