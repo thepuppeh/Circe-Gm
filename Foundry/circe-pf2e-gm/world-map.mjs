@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {advanceClock,changeJourney,clockGM,clockState,displayTime,interveneClock,positionParty,saveTravelDefaults,
+import {advanceClock,changeJourney,clockGM,clockState,displayTime,interveneClock,journeyDuration,positionParty,saveTravelDefaults,
   travelDefaults,worldTick} from "./campaign-clock.mjs";
 import {travelState} from "./geographic-journey.mjs";
 import {renderIntervention} from "./gm-intervention.mjs";
@@ -224,12 +224,16 @@ function openMap() {
       el(progress,"p","Party position · "+label);
     }
     if (p) {
-      let eta="";
+      let eta="", remaining=p.remaining;
       if (p.remaining && j.status==="underway") {
-        const display=displayTime(worldTick()+p.remaining);
-        eta=" · ETA "+display.date+" "+display.time+" at current pace";
+        try {
+          remaining=journeyDuration(state);
+          const display=displayTime(worldTick()+remaining);
+          eta=" · ETA "+display.date+" "+display.time+" at current pace";
+        } catch {remaining=null;}
       }
-      el(progress,"p",`${j.route.destination.name} · ${j.route.method} · ${j.status} · ${p.km.toFixed(1)} of ${j.route.km.toFixed(1)} km · ${Math.ceil(p.remaining/60)} min remaining${eta}`);
+      const timing=remaining===null ? " · Choose a usable exploration pace" : ` · ${Math.ceil(remaining/60)} min remaining${eta}`;
+      el(progress,"p",`${j.route.destination.name} · ${j.route.method} · ${j.status} · ${p.km.toFixed(1)} of ${j.route.km.toFixed(1)} km${timing}`);
     }
     if (state.intervention?.current) renderIntervention(progress,state.intervention.current,
       (kind,id)=>run(async()=>{await interveneClock(kind,id);await refresh();}),{waiting:false});

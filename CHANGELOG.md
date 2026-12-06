@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.24
+
+- Bridge `10.1.0-dev.24`, Foundry module `9.21.0`.
+- Characters keep their exploration activities between sessions. Foundry supplies the stats for secret checks and initiative, and the party’s activities can change travel pace.
+- The GM can set encounter frequency and difficulty, add creatures to a roster, and choose whether a hostile encounter becomes combat. An interrupted trip keeps its position and remaining distance.
+- Shared discoveries can come up again in chat. Unrevealed evidence and GM-only discoveries stay in Foundry.
+- I checked secret Search, half-pace travel, a noncombat interruption and a hostile encounter with Stealth initiative and Scout’s +1 in Foundry. Restarting kept the discovery and journey, and replaying the travel request left the clock alone.
+- Terrain comes from the start of each travel segment. Unusual sense, feat and spell interactions still need a ruling, and activity requests from a separate non-GM client are unverified. [Exploration guide](docs/EXPLORATION.md)
+- Future wilderness work includes autonomous regional creature populations and habitat-based encounters. Phase 4F will address unsupported narrative details that can slip into otherwise grounded scenes.
+
 ## v10.1.0-dev.23
 
 - Bridge `10.1.0-dev.23`, Foundry module `9.20.0`.

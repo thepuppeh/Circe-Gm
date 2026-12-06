@@ -310,6 +310,21 @@ class Geography:
         points.sort(key=lambda row:distance(position,row["geometry"]["coordinates"],1))
         return [{"name":row["name"],"type":row["kind"]} for row in points[:6]]
 
+    def exploration_location(self,campaign,position):
+        x,y = coord(position)
+        if not self.path.exists():
+            return {}
+        rows = self.features(campaign,box=[x,y,x,y],all_rows=True,gm=False)
+        containing = [row for row in rows if row["geometry"]["type"] in {"Polygon","MultiPolygon"}
+                      and inside_polygons((x,y),row["geometry"])]
+        region = next((row["name"] for kind in ("region","country") for row in containing
+                       if row["kind"] == kind),"")
+        terrain = next((row["kind"] for row in containing
+                        if row["kind"] in {"forest","desert","swamp","mountain"}),"")
+        if not terrain:
+            terrain = next((row["name"] for row in containing if row["kind"] == "terrain"),"")
+        return {"region":region,"terrain":terrain,"nearby":self.nearby(campaign,(x,y))}
+
     def override(self,campaign,data):
         access=data.get("visibility")
         if access not in ("known","discovered","hidden"):
@@ -416,6 +431,9 @@ def geography_answer(atlas, target="", origin="",topic="route"):
             return "There is no confirmed public journey underway."
         mode=("Approved wilderness estimate" if atlas["route_type"]=="wilderness" else
               "Mapped roads with approved estimated approaches" if atlas.get("estimated_approaches") else "Mapped road journey")
+        if atlas.get("pace_blocked"):
+            return (f"{mode} to {atlas['destination']}. About {atlas['remaining_km']:.2f} km remain. "
+                    "Choose a usable exploration pace before estimating the rest of the trip.")
         return (f"{mode} to {atlas['destination']}. About {atlas['remaining_km']:.2f} km and "
                 f"{moving_time(atlas['remaining_seconds'])} of moving time remain. The party is still en route.")
     if topic=="position":
@@ -533,11 +551,14 @@ def geography_context(value):
             context["speed"]=speed
         if value.get("destination") is not None:
             seconds, km = value.get("remainingSeconds"), value.get("remainingKm")
-            if (type(seconds) is not int or seconds < 0 or type(km) not in (int,float) or
+            blocked=value.get("paceBlocked") is True
+            if ((not blocked and (type(seconds) is not int or seconds < 0)) or type(km) not in (int,float) or
                     not math.isfinite(km) or km < 0 or value.get("routeType") not in ("mapped","wilderness")):
                 return None
             context.update(destination=label(value["destination"]), remaining_seconds=seconds,
                            remaining_km=round(km,2), route_type=value["routeType"])
+            if blocked:
+                context.update(pace_blocked=True, remaining_seconds=None)
             if value.get("estimatedApproaches") is True and value["routeType"]=="mapped":
                 context["estimated_approaches"]=True
         return context

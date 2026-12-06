@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from campaign_memory import CampaignMemory, safe_name, md, plain, metadata, generated, atomic_write, render_recollection
 from geography import Geography, geography_answer, geography_context, matching_places, travel_quote
+from exploration import public_exploration, recall_discoveries, sync_discoveries
 from campaign_clock import active_deadlines, clock_reading, duration_suggestion, mirror_schedule
 from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
@@ -47,7 +48,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.23"
+BRIDGE_VERSION = "10.1.0-dev.24"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -869,6 +870,7 @@ def action_context(data, campaign, scene):
             "pending":dict(pending) if pending else None,
             "combat":narrative_context(encounter_state(data), None, campaign),
             "campaign_clock":clock_reading(data.get("campaignClock")),
+            "exploration":exploration_context(data,campaign),
             "geography":atlas_planning_context(data,campaign,scene),
             **({"establishment":shop,"shopkeeper":keeper} if keeper else {}),
             **({"displayed_item":item} if item else {})}
@@ -880,6 +882,17 @@ def action_error(text):
 
 def atlas_engine():
     return Geography(MEMORY.base/"circe-geography.sqlite3") if MEMORY is not None else None
+
+
+def exploration_context(data,campaign):
+    clock = data.get("campaignClock")
+    context = public_exploration(clock.get("exploration")) if clock_reading(clock) else {}
+    if MEMORY:
+        with MEMORY.connect() as db:
+            known = recall_discoveries(db,campaign,context,str(data.get("text") or ""),context.pop("site_id",None))
+        if known:
+            context["known_discoveries"] = known
+    return context
 
 
 def atlas_context(data,campaign,scene=None):
@@ -1381,6 +1394,17 @@ def planned_progress(data, steps, *, resume=False):
             result = market_reply(campaign,scene)
         elif kind == "geography":
             result = atlas_read(data,campaign,step)
+        elif kind == "exploration":
+            context = exploration_context(segment,campaign)
+            discoveries = context.get("known_discoveries",[])
+            if discoveries:
+                result = action_error("\n".join(f"{row['title']} ({row['site']}) · {row['evidence']}"
+                                                for row in discoveries))
+            elif encounter := context.get("encounter"):
+                names = encounter["participants"]
+                result = action_error(encounter["title"] + (" · " + ", ".join(names) if names else ""))
+            else:
+                result = action_error("There is no matching confirmed discovery or encounter in the exploration record.")
         elif kind == "clarify":
             question = step["reason"]
             if GM_OWNED_QUESTION.search(question) or not question.rstrip().endswith("?"):
@@ -1907,6 +1931,12 @@ def gm_segment(data, *, is_ooc, verified=None):
                           + "\nDistinguish imported source records from campaign-generated places. Use only this "
                             "atlas for mapped geography. Do not invent map locations, distances, directions, borders, "
                             "route times or crossings. Keep narration at the confirmed position until a journey advances.")
+    exploration = exploration_context(data,campaign)
+    if exploration:
+        system_prompt += ("\nVerified public exploration context: " + json.dumps(exploration, ensure_ascii=False)
+                          + ". Describe confirmed exploration and discoveries. Do not invent a check, encounter "
+                            "outcome, new mechanical discovery, or the passage of time. Keep the party's possessions, "
+                            "means of travel and chosen actions exactly as established.")
     clock = clock_reading(data.get("campaignClock"))
     if clock:
         visible = active_deadlines(data["campaignClock"], clock["tick"])
@@ -2355,6 +2385,21 @@ class TesterHandler(BaseHTTPRequestHandler):
                 else:
                     result = {"features": engine.features(campaign, query=data.get("query",""),
                                                           box=data.get("box"), all_rows=data.get("all") is True)}
+            except (TypeError, KeyError, ValueError, sqlite3.Error, OSError) as error:
+                result = {"error": str(error)}
+            return self.send_result(result)
+        if geographic in {"exploration-sync", "exploration-geography"}:
+            try:
+                from encounter_resolution import identifier
+                if MEMORY is None or data.get("gmControl") is not True:
+                    raise ValueError("Use the active Foundry GM to manage exploration.")
+                campaign = identifier(data.get("campaign"))
+                if geographic == "exploration-sync":
+                    with MEMORY.connect() as db:
+                        sync_discoveries(db, campaign, data.get("discoveries"))
+                    result = {"synced": True}
+                else:
+                    result = atlas_engine().exploration_location(campaign, data.get("position"))
             except (TypeError, KeyError, ValueError, sqlite3.Error, OSError) as error:
                 result = {"error": str(error)}
             return self.send_result(result)

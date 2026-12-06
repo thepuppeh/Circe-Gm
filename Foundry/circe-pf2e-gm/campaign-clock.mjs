@@ -3,6 +3,10 @@ import {activityLimits,advanceTarget,calendarDefinition,checkedDuration,clockLab
   from "./campaign-calendar.mjs";
 import {makeJourney,recordJourneyAdvance,travelState} from "./geographic-journey.mjs";
 import {changeIntervention} from "./gm-intervention.mjs";
+import {explorationOf,explorationPace,planExploration,publicExploration,recordExploration,travelTiming,
+  visitExplorationSite} from "./exploration.mjs";
+import {foundryExplorationParty,nativeExplorationXP,readExplorationMembers,readEncounterActors} from "./exploration-foundry.mjs";
+import {viewedEncounter} from "./combat.mjs";
 
 const MODULE="circe-pf2e-gm";
 const endpoint="http://127.0.0.1:38765/tester";
@@ -13,11 +17,14 @@ let lastMirror=null;
 let mirrorQueue=Promise.resolve();
 let geography;
 let geographyWithheld=false;
+let explorationContext;
+let lastExploration=null;
 export const clockGM=()=>game.user?.isActiveGM===true;
 export const worldTick=()=>Math.floor(game.time.worldTime);
 export const clockConfig=()=>game.settings.get(MODULE,"campaignCalendar");
 export const publicSchedule=()=>game.settings.get(MODULE,"campaignSchedule");
-const activeCombat=()=>Array.from(game.combats ?? []).some(combat=>combat.active && combat.started);
+const activeCombat=()=>viewedEncounter(game)?.started ||
+  Array.from(game.combats ?? []).some(combat=>combat.active && combat.started);
 
 export function registerClock() {
   game.settings.register(MODULE,"campaignCalendar",{scope:"world",config:false,type:Object,default:{},
@@ -26,6 +33,8 @@ export function registerClock() {
     onChange:()=>Hooks.callAll("circe.clock")});
   game.settings.register(MODULE,"campaignClockJournal",{scope:"world",config:false,type:String,default:""});
   game.settings.register(MODULE,"geographyTravelDefaults",{scope:"world",config:false,type:Object,default:{}});
+  game.settings.register(MODULE,"publicExploration",{scope:"world",config:false,type:Object,default:{},
+    onChange:()=>Hooks.callAll("circe.exploration")});
 }
 
 export function travelDefaults() {return game.settings.get(MODULE,"geographyTravelDefaults") ?? {};}
@@ -80,8 +89,10 @@ export function clockSnapshot() {
     const {revision,events}=publicSchedule();
     if (clockGM() && revision) mirror({revision,events});
     const geographyDefaults=travelDefaults();
-    return {...display,revision,events,geographyDefaults,geographyWithheld,
-      geography:geography && {...geography,...geographyDefaults}};
+    const {snapshot,withheld,position}=game.settings.get(MODULE,"publicExploration")??{};
+    const verifiedGeography=geography??position;
+    return {...display,revision,events,geographyDefaults,geographyWithheld:geographyWithheld||withheld===true,exploration:snapshot,
+      geography:verifiedGeography && {...verifiedGeography,...geographyDefaults}};
   } catch {return undefined;}
 }
 
@@ -111,6 +122,46 @@ async function journal({create=false}={}) {
 
 const stateOf=doc=>foundry.utils.deepClone(doc?.getFlag(MODULE,"clock") ?? empty());
 export async function clockState() {return stateOf(await journal());}
+
+export function explorationSite(state) {
+  const scene=game.scenes?.viewed;
+  if (state.exploration?.config.area==="wilderness") {
+    const location=state.geographicPosition?.location;
+    if (location) return {id:"map:"+location.id,name:location.name,withheld:state.geographicPosition.private===true||
+      location.visibility==="hidden"};
+    if (state.journey?.status==="underway") return {id:"journey:"+state.journey.id,name:"The current journey",
+      withheld:state.journey.private===true};
+  }
+  return {id:"scene:"+(scene?.id??"unplaced"),name:scene?.name??"Unplaced exploration"};
+}
+
+export function journeyPace(state) {
+  return explorationPace(state.exploration,state.journey,readExplorationMembers(state.exploration));
+}
+
+export function journeyDuration(state) {
+  return travelTiming(state.journey,journeyPace(state));
+}
+
+export function updateExploration(change) {
+  return serialized(async()=>{
+    const doc=await journal({create:true}),state=stateOf(doc);
+    if (state.operation?.status==="issued") throw Error("Finish the pending clock operation first.");
+    const result=await change(explorationOf(state),state);
+    await save(doc,state);
+    return result;
+  });
+}
+
+export function reviewExploration(message) {
+  return serialized(async()=>{
+    const doc=await journal(),state=stateOf(doc),work=state.exploration?.work;
+    if (!work || !["issued","review"].includes(work.status)) return;
+    work.status="review";
+    ticket(state,work.id,work.title,message,"unverified");
+    await save(doc,state);
+  });
+}
 
 export function requestCalendar(action,data) {
   return fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
@@ -153,13 +204,40 @@ async function publish(state) {
 function readGeography(state) {
   const pos=state.geographicPosition;
   const journey=state.journey?.status==="underway" ? state.journey : null;
+  const seconds=journey ? journeySecondsForSnapshot(state) : undefined;
   geographyWithheld=Boolean(pos && (pos.private || pos.location?.visibility==="hidden" ||
     journey?.route.destination.visibility==="hidden"));
   geography=pos && !geographyWithheld ?
     {location:pos.location?.name ?? null,position:pos.point,
-      ...(journey ? {destination:journey.route.destination.name,remainingSeconds:travelState(journey).remaining,
+      ...(journey ? {destination:journey.route.destination.name,remainingSeconds:seconds,paceBlocked:seconds===undefined,
         remainingKm:journey.route.km-travelState(journey).km,routeType:journey.route.style,
         estimatedApproaches:journey.route.style==="mapped" && journey.route.legs.some(leg=>!leg.edge)} : {})} : undefined;
+  explorationContext=publicExploration(state,geographyWithheld ? {name:"Undisclosed"} : explorationSite(state),
+    {withheld:geographyWithheld});
+}
+
+async function publishExploration() {
+  const {discoveries,...snapshot}=explorationContext??{};
+  const value=JSON.parse(JSON.stringify({snapshot,withheld:geographyWithheld,position:geography}));
+  if (JSON.stringify(value)!==JSON.stringify(game.settings.get(MODULE,"publicExploration")))
+    await game.settings.set(MODULE,"publicExploration",value);
+}
+
+function journeySecondsForSnapshot(state) {
+  try {return journeyDuration(state);}
+  catch {return undefined;}
+}
+
+function mirrorExploration() {
+  if (!explorationContext) return;
+  const current=explorationContext;
+  const key=JSON.stringify(current.discoveries);
+  if (lastExploration===key) return;
+  lastExploration=key;
+  mirrorQueue=mirrorQueue.then(async()=>{
+    try {await requestCalendar("exploration-sync",{discoveries:current.discoveries});}
+    catch {if (lastExploration===key) lastExploration=null;}
+  });
 }
 
 async function save(doc,state) {
@@ -167,6 +245,8 @@ async function save(doc,state) {
     state.receipts={...state.receipts,[state.operation.id]:state.operation};
   await doc.setFlag(MODULE,"clock",state);
   readGeography(state);
+  await publishExploration();
+  mirrorExploration();
   await publish(state);
   Hooks.callAll("circe.clock");
 }
@@ -177,16 +257,19 @@ function ticket(state,key,intent,reason,category) {
 }
 
 function reconcile(state) {
-  const previous=state.events;
-  state.events=dueEvents(previous,worldTick());
-  let changed=state.events.some((event,i)=>event!==previous[i]);
+  let changed=false;
   if (state.operation?.status==="issued") {
     state.operation=recoverAdvance(state.operation,worldTick());
     recordJourneyAdvance(state,state.operation);
+    recordExploration(state,state.operation);
+    visitExplorationSite(state,state.operation);
     changed=true;
     if (state.operation.status==="review") ticket(state,state.operation.id,"Review the interrupted clock advance",
       "Check Foundry’s current time. Resume keeps that time and clears the uncertain advance.", "unverified");
   }
+  const previous=state.events;
+  state.events=dueEvents(previous,worldTick());
+  changed ||= state.events.some((event,i)=>event!==previous[i]);
   const blocker=state.events.find(event=>event.status==="due" && event.interrupt);
   if (blocker && !state.intervention?.current) {
     ticket(state,blocker.id,blocker.title,"This event is due. Resolve it in Foundry, then Resume, or Skip it.","unsupported");
@@ -203,6 +286,8 @@ export function refreshClock() {
     const doc=await journal();
     const state=stateOf(doc);
     readGeography(state);
+    await publishExploration();
+    mirrorExploration();
     if (!doc) return;
     if (reconcile(state)) await save(doc,state);
     else await publish(state);
@@ -260,12 +345,25 @@ export function interveneClock(kind,id) {
   return serialized(async()=>{
     const doc=await journal(), state=stateOf(doc);
     const current=state.intervention?.current;
+    const exploration=state.exploration;
+    const encounter=exploration?.encounters.find(row=>row.id===current?.key && row.status==="open");
+    const linked=encounter && (game.combats?.get(encounter.combat) ||
+      game.combats?.find(combat=>combat.getFlag(MODULE,"explorationStart")?.id===encounter.id));
+    if (linked && kind!=="intervention-take-over")
+      throw Error("Conclude or remove the linked encounter in Foundry before continuing travel.");
     const next=changeIntervention(state.intervention,{kind,ticket:id,alreadyIssued:true});
     if (next===state.intervention) return;
     state.intervention=next;
     if (!next.current) {
       const event=state.events.find(row=>row.id===current.key && row.status==="due");
       if (event) event.status=kind==="intervention-skip" ? "skipped" : "done";
+      if (encounter) {
+        encounter.status=event?.status??"done";
+        exploration.current=null;
+      }
+      if (exploration?.work?.id===current.key && exploration.work.status==="review") {
+        exploration.work.status="closed";
+      }
       if (state.operation?.id===current.key) {
         state.operation.status="reconciled";
         state.operation.actual=worldTick();
@@ -317,6 +415,24 @@ export function changeJourney(action,route) {
   });
 }
 
+async function explorationContextForAdvance(state,tick,site) {
+  const config=state.exploration.config;
+  const position=state.geographicPosition?.point;
+  let geographyResult={};
+  if (position) {
+    try {geographyResult=await requestCalendar("exploration-geography",{position});}
+    catch { /* The GM's scene information still works offline. */ }
+  }
+  const region=config.region||geographyResult.region||"";
+  const terrain=config.terrain||geographyResult.terrain||"";
+  return allowance=>({site,area:state.journey?.status==="underway" ? "wilderness" : config.area,region,terrain,
+    route:state.journey?.status==="underway",
+    period:displayTime(tick+allowance).period,
+    activities:Object.values(state.exploration.actors).map(actor=>actor.kind),
+    nearby:geographyResult.nearby??[],
+    events:state.events.filter(event=>event.tick<=tick+allowance&&["pending","due"].includes(event.status)).map(event=>event.title)});
+}
+
 export function advanceClock(request) {
   return serialized(async()=>{
     if (!clockGM()) throw Error("The active GM manages time and events.");
@@ -339,14 +455,31 @@ export function advanceClock(request) {
     if (kind==="journey" && (journey?.status!=="underway" || request.journey!==journey.id || request.progress!==journey.spent ||
         !Number.isSafeInteger(request.minutes) || request.minutes<1 || request.minutes>480))
       throw Error("The journey changed. Select up to eight hours of confirmed travel.");
+    const party=kind==="journey" || kind==="exploration" ? foundryExplorationParty(state.exploration) : [];
+    const pace=journey ? explorationPace(state.exploration,journey,readExplorationMembers(state.exploration)) : null;
     const intended=request.resume ? carry?.target : explicit ? request.target : journey ?
-      now+Math.min(request.minutes*60,travelState(journey).remaining) : now+checkedDuration(config,kind,request.minutes);
+      now+Math.min(request.minutes*60,travelTiming(journey,pace),pace.limit) : now+checkedDuration(config,kind,request.minutes);
     if (!Number.isSafeInteger(intended) || intended===now || request.resume && intended<now)
       throw Error("There is no remaining time to advance. Review the current date.");
     displayTime(intended,config);
-    const target=advanceTarget(state.events,now,intended,{interrupt:!explicit});
+    let target=advanceTarget(state.events,now,intended,{interrupt:!explicit});
+    const site=kind==="exploration" || kind==="journey" ? explorationSite(state) : null;
+    let explorationPlan,environment;
+    if (site && state.exploration && target>now) {
+      const context=await explorationContextForAdvance(state,now,site);
+      if (state.exploration.config.chance) {
+        state.exploration.seed??=foundry.utils.randomID();
+        explorationPlan=planExploration(state.exploration,target-now,context,party,
+          readEncounterActors(state.exploration.cards),nativeExplorationXP);
+        if (explorationPlan?.entry) target=now+explorationPlan.spent;
+      }
+      const {area,terrain}=context(target-now);
+      environment={area,terrain};
+    }
     const operation={id:request.id,before:now,target,kind,status:"issued",
-      ...(journey ? {journey:journey.id,progress:journey.spent} : {})};
+      ...(journey ? {journey:journey.id,progress:journey.spent,fraction:journey.remainder??0,rate:pace.rate,hustle:pace.hustle} : {}),
+      ...(site ? {explorationSite:site,explorationEnvironment:environment} : {}),
+      ...(explorationPlan ? {exploration:explorationPlan} : {})};
     state.remaining=!journey && target<intended ? {target:intended,kind} : null;
     state.operation=operation;
     await save(doc,state);
@@ -363,6 +496,8 @@ export function advanceClock(request) {
       if (worldTick()!==target) throw Error("Foundry’s clock did not reach the expected tick.");
       operation.status="complete";
       recordJourneyAdvance(state,operation);
+      recordExploration(state,operation);
+      visitExplorationSite(state,operation);
     } catch (error) {
       operation.status="review";
       ticket(state,operation.id,"Review the clock advance",error.message,"unverified");

@@ -27,6 +27,17 @@ class GeographyTests(unittest.TestCase):
         return self.geo.import_collection(campaign,{"dataset":"atlas","revision":rev,"profile":profile,
             "collection":{"type":"FeatureCollection","features":list(items)}})
 
+    def test_exploration_context_uses_public_region_and_terrain_containment(self):
+        bounds=[[[0,0],[4,0],[4,4],[0,4],[0,0]]]
+        self.importing(feature("country","River Coast","country",bounds,"Polygon"),
+            feature("forest","Pinewoods","forest",bounds,"Polygon",terrain_factor=2),
+            feature("secret","Private marsh","swamp",bounds,"Polygon",visibility="hidden"),
+            feature("harbor","Harbor","town",[2,2]),
+            feature("lodge","Hidden lodge","poi",[1,1],visibility="hidden"))
+        self.assertEqual(self.geo.exploration_location("world",[2,2]),{
+            "region":"River Coast","terrain":"forest","nearby":[{"name":"Harbor","type":"town"}]})
+        self.assertEqual(self.geo.exploration_location("other",[2,2]),{"region":"","terrain":"","nearby":[]})
+
     def test_import_identity_spatial_lookup_separate_campaigns_and_overrides(self):
         parent=feature("country","Costal","country",[[[1,1],[5,1],[5,5],[1,1]]],"Polygon")
         village=feature("village","Bluff","village",[3,2],parent="country")

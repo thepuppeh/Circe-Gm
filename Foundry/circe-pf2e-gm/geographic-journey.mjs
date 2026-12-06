@@ -18,7 +18,8 @@ export function makeJourney(id,route,start,departure) {
 
 export function travelState(journey) {
   if (!journey) return null;
-  let time=journey.spent, km=0, position=journey.route.legs[0].from;
+  const progress=journey.spent+(journey.remainder??0);
+  let time=progress, km=0, position=journey.route.legs[0].from;
   for (const leg of journey.route.legs) {
     const fraction=Math.min(1,time/leg.seconds);
     km+=leg.km*fraction;
@@ -28,14 +29,22 @@ export function travelState(journey) {
     time-=Math.min(time,leg.seconds);
     if (!time) break;
   }
-  return {position,km,remaining:journey.route.seconds-journey.spent};
+  return {position,km,remaining:journey.route.seconds-progress};
 }
 
 export function recordJourneyAdvance(state,operation) {
   const journey=state.journey;
   if (!journey || operation.journey!==journey.id || operation.status!=="complete" ||
-      journey.spent!==operation.progress) return;
-  journey.spent=Math.min(journey.route.seconds,journey.spent+Math.max(0,operation.target-operation.before));
+      journey.spent!==operation.progress || (journey.remainder??0)!==(operation.fraction??0)) return;
+  const elapsed=Math.max(0,operation.target-operation.before);
+  const total=Math.min(journey.route.seconds,journey.spent+(journey.remainder??0)+elapsed*(operation.rate??1)+1e-8);
+  journey.spent=Math.floor(total);
+  journey.remainder=total-journey.spent;
+  if (journey.remainder<1e-6) journey.remainder=0;
+  for (const id of operation.hustle??[]) {
+    const activity=state.exploration?.actors[id];
+    if (activity) activity.hustled+=elapsed;
+  }
   const progress=travelState(journey);
   if (!progress.remaining) journey.status="arrived";
   state.geographicPosition={point:progress.position,location:journey.status==="arrived" ? journey.route.destination : null,
