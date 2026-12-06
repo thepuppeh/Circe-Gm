@@ -128,14 +128,23 @@ class EncounterHistory:
                 raise ValueError("A different reward already uses this identity.")
         return value
 
-    def evidence(self, campaign, query, location="", subjects=()):
+    def evidence(self, campaign, query, location="", subjects=(), *, latest=False, partial=False):
+        words = re.findall(r"[^\W_]+", query.casefold())
+        phrases = set(zip(words, words[1:]))
+
+        def names(label):
+            if re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", query, re.I):
+                return True
+            known = re.findall(r"[^\W_]+", label.casefold())
+            return partial and bool(phrases.intersection(zip(known, known[1:])))
+
         evidence = []
         for record in self.recent(campaign, limit=64):
             visible = [p for p in record["participants"] if not p["hidden"]]
             labels = [p["name"] for p in visible if p["side"] == "opposition"]
             place = record["place"]
-            mentioned = any(p["npc"] in subjects for p in visible if p["npc"] is not None) or any(re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", query, re.I) for label in labels)
-            if not (mentioned or place and (place.casefold() == location.casefold() or place.casefold() in query.casefold())):
+            mentioned = any(p["npc"] in subjects for p in visible if p["npc"] is not None) or any(names(label) for label in labels)
+            if not (latest or mentioned or place and (place.casefold() == location.casefold() or names(place))):
                 continue
             states = [p["name"] + " (" + (p["disposition"] or p["state"]) + ")" for p in visible if p["side"] == "opposition"]
             summary = OUTCOMES[record["kind"]] + (f" at {place}" if place else "")
@@ -145,6 +154,6 @@ class EncounterHistory:
                 summary += ". Agreement or consequence: " + record["terms"]
             if states:
                 evidence.append(summary[:600])
-            if len(evidence) == 3:
+            if len(evidence) == (1 if latest else 3):
                 break
         return evidence

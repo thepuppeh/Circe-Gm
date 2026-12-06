@@ -2,11 +2,11 @@
 
 I started Circe because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules, and let me wander off the obvious path. Eventually I'd like her to run a living world that keeps going when the party is somewhere else. Right now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the story.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.27/Circe-GM-v10.1.0-dev.27-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.28/Circe-GM-v10.1.0-dev.28-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
-**Remember the campaign.** She keeps track of NPCs, conversations, and past events. I can ask what happened last session, look up a rule in my own PDFs, or export notes to Obsidian.
+**Remember the campaign.** She keeps track of NPCs, conversations, and past events. I can ask what time it is in the campaign or how a fight ended, and she can read the clock or pull up the recorded outcome. I can still look up a rule in my own PDFs or export my notes to Obsidian. Private GM notes stay out of player-facing replies.
 
 **Make it my own.** I can use ComfyUI for portraits and scenery, keep favourites, or restore earlier versions. The Windows Control Panel runs the bridge, checks services, and keeps test and live profiles separate. I can pick local models for narration, planning, and memory.
 
@@ -38,13 +38,13 @@ The Windows ZIP is for 64-bit Windows. You’ll need Python 3.10+, Ollama, and F
 
 ## What’s next?
 
-All six core exploration milestones are in place. Next I want Circe to stick closer to what actually happened and get better at answering several questions in one message. Chat-driven travel and shopping are still experimental, so I use the panels to confirm them. I’ve tested ordinary restarts during adventures. Recovery from a crash partway through a native write still needs testing.
+All six core exploration milestones are in place. In dev.28 I worked on keeping Circe closer to the campaign’s actual records. She’s better at answering factual questions, but she can still slip into describing a wound or deciding what my character does. I want to get better at handling several questions in one message next. I still use the panels to confirm travel and shopping, and crash recovery partway through a native write needs more testing. [Narrative grounding notes](docs/NARRATIVE-GROUNDING.md)
 
 Longer term, I’d like the wilderness to have its own creature populations and see how that changes the stories we find on the road.
 
 ![Circe’s twelve-section roadmap, including exploration, survival, camping, and future wilderness simulation](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.27/Circe-Living-World-Roadmap-dev.27.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.28/Circe-Living-World-Roadmap-dev.28.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

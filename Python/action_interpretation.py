@@ -10,7 +10,8 @@ from pf2e_checks import climb_plan
 from scene_protocol import SPEECH
 
 
-READ_ONLY = {"inventory", "shop", "market", "geography", "exploration", "supplies", "camp"}
+STATUS_READS = {"camp", "supplies", "clock", "encounter-history"}
+READ_ONLY = {"inventory", "shop", "market", "geography", "exploration"} | STATUS_READS
 OPERATIONS = (NATIVE - READ_ONLY) | {"check", "move"}
 NARRATIVE = {"dialogue", "routine"}
 CONTROLS = {"clarify", "blocked", "lookup", "cancel_pending"}
@@ -42,7 +43,12 @@ SCHEMA = {
 
 PROMPT = """Interpret one player turn as ordered intentions for a Pathfinder GM. Return JSON, without prose or outcomes.
 Use three paths. Dialogue and routine are safe narrative intentions and need no source reference when alone.
-Inventory, shop, market, geography, exploration, supplies and camp are reads. Use camp for inquiries about the
+Inventory, shop, market, geography, exploration, supplies, camp, clock and encounter-history are reads.
+Use clock for the current campaign date, time or part of day. Use encounter-history for the confirmed resolution
+of a completed fight, including what became of its participants. Use target for a participant or place mentioned
+in the question. Use approach latest only when the player asks about the most recent fight without a subject.
+For these reads report the evidence or its absence. Do not send a generic campaign lookup instead.
+Use camp for inquiries about the
 confirmed rest, watches, recovery and preparations, including whether they have happened and how much has elapsed.
 Group related questions about the same camp under one camp read. Use a separate supplies read only when asked about provisions.
 Setting up camp or discussing a watch does not spend time.
@@ -92,7 +98,9 @@ Action tags guide classification without conferring consent, feasibility or know
                   "geography": "Read the imported atlas. No character, scene, clock or journey changes.",
                   "exploration": "Read the known exploration record, including discovered evidence.",
                   "supplies": "Read the verified provisions report.",
-                  "camp": "Read the verified camp and preparation report."}, ensure_ascii=False)
+                  "camp": "Read the verified camp and preparation report.",
+                  "clock": "Read today's campaign date and time.",
+                  "encounter-history": "Read public confirmed outcomes of concluded encounters."}, ensure_ascii=False)
 
 
 def source_range(step, tokens, edges):
@@ -126,6 +134,8 @@ def response_schema(context):
     groups = [
         (NARRATIVE, ("clause", "span"), ()),
         ({"inventory", "market"}, ("target", "clause", "span"), ()),
+        ({"clock"}, ("clause", "span"), ()),
+        ({"encounter-history"}, ("target", "approach", "clause", "span"), ()),
         ({"geography"}, ("target", "item", "approach", "clause", "span"), ("approach",)),
         ({"shop"}, ("item", "target", "quantity", "stock_kind", "clause", "span"), ()),
         ({"lookup", "blocked"}, ("reason",), ("reason",)),
@@ -162,6 +172,8 @@ def response_schema(context):
                 properties["stock_kind"] = {"type": "string", "enum": ["", *sorted(STOCK_TYPES)]}
             if kinds == {"geography"}:
                 properties["approach"] = {"enum": list(GEOGRAPHY_TOPICS)}
+            if kinds == {"encounter-history"}:
+                properties["approach"] = {"enum": ["match", "latest"]}
             if "statistic" in properties and context.get("statistics"):
                 properties["statistic"] = {"type": "string", "enum": sorted(context["statistics"])}
                 properties["difficulty"] = {"type": "string", "enum": sorted(DIFFICULTIES)}
@@ -197,6 +209,8 @@ def parse_step(proposed, index, proposals, source, text, context, disposition, c
         raise ValueError(f"Shop read {index} needs a supported inventory category")
     if kind == "geography" and step.get("approach") not in GEOGRAPHY_TOPICS:
         raise ValueError(f"Geography read {index} needs a supported map inquiry")
+    if kind == "encounter-history" and step.get("approach", "match") not in {"match", "latest"}:
+        raise ValueError(f"Encounter-history read {index} needs a supported scope")
     if kind == "geography" and step["approach"] in {"position","journey"}:
         step.pop("target",None)
         step.pop("item",None)
@@ -425,6 +439,10 @@ STATUS_REVIEW_PROMPT = """Check these proposed read-only status categories again
 Evaluate each numbered proposal independently. Return unsupported proposal numbers under invalid_steps.
 Camp status covers elapsed rest, who is on watch, and whether Foundry recorded recovery or preparations.
 Supply status covers available or required food and water, hunger, thirst and fatigue.
+Clock covers the current campaign date, time and part of day. Encounter history covers prior fights and their
+completed outcomes, including the resulting status of combatants. These are valid reads even without matching evidence.
+Exploration covers past discoveries and confirmed exploration activities. Inventory covers present possessions.
+Shop and market cover merchants, stock, price and businesses. Geography covers maps, places and travel measurements.
 Asking whether something completed, what was already applied, or how much time has elapsed requests information.
 Do not treat such a question as a command to perform the activity it describes. A supported read reports evidence
 or the absence of confirmation without changing the state. If one read is unrelated, decline only that read.
@@ -561,6 +579,7 @@ def interpret(chat, model, text, context, *, retrieve=None, think=False, observe
                                       "exploration":context.get("exploration"),
                                       "supplies":context.get("supplies"),
                                       "camp":context.get("camp"),
+                                      "campaign_clock":context.get("campaign_clock"),
                                       "conversation": (scene or {}).get("conversation", [])}
                 ambiguous_read = any(step["kind"] == "shop" and not (step.get("item") or step.get("stock_kind"))
                                      for step in proposed)
@@ -568,7 +587,9 @@ def interpret(chat, model, text, context, *, retrieve=None, think=False, observe
                                                         for step in proposed)
                 review_proposals = [{**step,"kind":"proposed_trade"} if step["kind"] in TRADE_FLOW else step
                                     for step in proposed]
-                status_only = not plan["answers_pending"] and all(step["kind"] in {"camp","supplies"} for step in proposed)
+                status_only = (not has_barrier and not plan["answers_pending"]
+                               and all(step["kind"] in READ_ONLY for step in proposed)
+                               and any(step["kind"] in STATUS_READS | {"exploration"} for step in proposed))
                 review = decode_extraction(chat(
                     model, STATUS_REVIEW_PROMPT if status_only else REVIEW_PROMPT, json.dumps({"player": text, "context": review_context,
                                                       "proposed": dict(enumerate(review_proposals,1)),

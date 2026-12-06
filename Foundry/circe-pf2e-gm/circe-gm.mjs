@@ -13,7 +13,7 @@ import {eligibleMerchandise} from "./merchant-stock.mjs";
 import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.24.0";
+const MODULE_VERSION = "9.25.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -72,7 +72,7 @@ Hooks.once("init", () => {
         hint:"LanceDB uses a local derived event index. Circe uses SQLite while the index is unavailable.",
     });
     game.settings.register(MODULE_ID, "narrationReview", {
-        name:"Review narration for continuity", hint:"Check grounded narration for continuity conflicts before posting.",
+        name:"Review narration for continuity", hint:"Also review scenes with campaign memory when no native clock snapshot is available.",
         scope:"world", config:true, type:Boolean, default:false,
     });
     game.settings.register(MODULE_ID,"combatSuggestions",{

@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.28
+
+- Bridge `10.1.0-dev.28`, Foundry module `9.25.0`.
+- Clock and finished-encounter questions can read the live calendar and the public encounter archive directly. Recorded outcomes retain the difference between defeat, death, capture, surrender, and escape.
+- Clocked narration uses the live Foundry snapshot and keeps earlier camp scenes and dialogue in their historical context. The existing continuity review can repair a specific unsupported passage.
+- Player-facing replies use public campaign memory and public rulebook passages. Private hooks and adventure passages stay out of those model requests until a GM establishes a public discovery.
+- Kept Rocinante 12B for narration and Qwen3 8B for planning and memory. The passage-level review trial did not improve freeform reliability in Foundry and was dropped from the release.
+- Freeform narration can still invent player actions, injuries, or world details. Concurrent narration and embedding requests can also trigger a keyword fallback. [Narrative grounding and test notes](docs/NARRATIVE-GROUNDING.md)
+
 ## v10.1.0-dev.27
 
 - Bridge `10.1.0-dev.27`, Foundry module `9.24.0`.
