@@ -297,75 +297,105 @@ export function inventoryReceipt(plan) {
         replaced:plan.kind === "switch" ? plan.removal.name : ""};
 }
 
-async function reverseUnmovedPayment(plan, before, debited, credited) {
-    const now = inventorySnapshot(plan);
-    if (JSON.stringify(now.map(row=>row.items)) !== JSON.stringify(before.map(row=>row.items)) ||
-        now[0].coins !== before[0].coins + (credited ? plan.price : 0) ||
-        now[1].coins !== before[1].coins - (debited ? plan.price : 0)) return false;
-    const payment = {cp:plan.price};
-    if (credited && !await plan.source.inventory.removeCoins(payment)) return false;
-    if (debited) await plan.target.inventory.addCoins(payment);
-    return JSON.stringify(inventorySnapshot(plan)) === JSON.stringify(before);
+export function inventoryRecovery(entry) {
+    if (!entry) return "review";
+    if (entry.state === "acknowledged") return "close";
+    if (entry.state === "completed") return "receipt";
+    if (entry.protocol === 2 && ["pending", "failed"].includes(entry.state)) return "close";
+    return "review";
 }
 
+const executingActors = new Set();
+export const inventoryWriteActive = actor => executingActors.has(actor.uuid);
+
 export async function executeInventory(actor, id, plan, before, flagScope) {
+    if (executingActors.has(actor.uuid)) throw new Error("An inventory operation is already running on this actor.");
+    executingActors.add(actor.uuid);
+    try {
+        return await runInventoryWrite(actor,id,plan,before,flagScope);
+    } finally {
+        executingActors.delete(actor.uuid);
+    }
+}
+
+async function runInventoryWrite(actor, id, plan, before, flagScope) {
     const journal = {...actor.getFlag(flagScope, "inventoryJournal")};
     if (journal[id]) return journal[id];
-    if (Object.values(journal).some(entry => ["pending", "review"].includes(entry.state))) {
-        throw new Error("An earlier inventory transaction needs reconciliation. Use (inventory-resolve ID)." );
+    if (Object.values(journal).some(entry => ["pending", "executing", "review"].includes(entry.state))) {
+        throw new Error("An earlier inventory transaction needs reconciliation. Review it before another write.");
     }
     const receipt = inventoryReceipt(plan);
-    const save = async state => {
-        const entry = {state, receipt};
-        await actor.setFlag(flagScope, "inventoryJournal", {...journal, [id]:entry});
+    const confirmed = [];
+    let issued = "";
+    async function save(state) {
+        const entry = {state,receipt,protocol:2,
+            ...(["pending","executing","review"].includes(state) ? {issued, confirmed:[...confirmed]} : {})};
+        const latest = actor.getFlag(flagScope,"inventoryJournal") ?? {};
+        await actor.setFlag(flagScope,"inventoryJournal",{...latest,[id]:entry});
         return entry;
-    };
+    }
+    async function write(label, action, verify) {
+        issued=label;
+        await save("executing");
+        const result=await action();
+        if (verify && !verify(result)) throw new Error("Foundry did not verify " + label + ".");
+        if (verify) confirmed.push(label);
+        return result;
+    }
     await save("pending");
     const {source, target, item, quantity, kind, price, removal, equip, hands, nativePurchase, activation} = plan;
     let healingRoll;
-    let debited = false, credited = false;
     try {
         if (JSON.stringify(inventorySnapshot(plan)) !== JSON.stringify(before)) throw new Error("Inventory changed after confirmation.");
         let moved;
         if (target) {
             if (price && !nativePurchase) {
                 const payment = {cp:price};
-                if (!await target.inventory.removeCoins(payment)) throw new Error("The payer could not complete the payment.");
-                debited = true;
-                await source.inventory.addCoins(payment);
-                credited = true;
+                await write("payer debit",()=>target.inventory.removeCoins(payment),
+                    result=>result && copper(target)===before[1].coins-price);
+                await write("payee credit",()=>source.inventory.addCoins(payment),
+                    ()=>copper(source)===before[0].coins+price);
             }
-            moved = await source.transferItemToActor(target, item, quantity, undefined, false, nativePurchase);
+            moved = await write(nativePurchase ? "native purchase and transfer" : "item transfer",
+                ()=>source.transferItemToActor(target,item,quantity,undefined,false,nativePurchase));
             const after = inventorySnapshot(plan);
             if (!moved || (after[0].items[item.id]?.quantity ?? 0) !== before[0].items[item.id].quantity - quantity
                 || after[1].items[moved.id]?.quantity !== (before[1].items[moved.id]?.quantity ?? 0) + quantity
                 || (price && (after[0].coins !== before[0].coins + price || after[1].coins !== before[1].coins - price))) {
                 throw new Error("Foundry did not verify both sides of the transfer.");
             }
+            confirmed.push(issued);
         } else if (kind === "use" || kind === "ammo") {
             if (activation?.draw) {
                 prepareConsumable(source, source.items.get(item.id));
-                await source.changeCarryType(item,{carryType:"held", handsHeld:activation.hands});
+                await write("ready consumable",()=>source.changeCarryType(item,{carryType:"held",handsHeld:activation.hands}),
+                    ()=>source.items.get(item.id)?.isEquipped && !source.items.get(item.id)?.isStowed);
                 if (!source.items.get(item.id)?.isEquipped || source.items.get(item.id)?.isStowed) throw new Error("Foundry did not ready the consumable.");
                 if (source.inventory.bulk.isOverMax) throw new Error("Readying the consumable exceeded maximum Bulk.");
             }
             if (activation?.healing) healingRoll = watchHealingRoll(source,item,flagScope,id);
-            await (source.items.get?.(item.id) ?? item).consume(quantity);
+            await write("consume item",()=>(source.items.get?.(item.id) ?? item).consume(quantity));
             const after = inventorySnapshot(plan)[0].items[item.id];
             const previous = before[0].items[item.id];
             const max = item.system.uses.max;
             const spent = (previous.quantity - (after?.quantity ?? 0)) * max +
                 (previous.uses ?? max) - (after?.uses ?? max);
             if (spent !== quantity) throw new Error("Foundry did not verify consumption.");
+            confirmed.push(issued);
             if (healingRoll) {
-                receipt.healing = await applyVerifiedHealing(source,item,await healingRoll.wait(),before[0].hp,plan.token);
+                const rollMessage=await healingRoll.wait();
+                receipt.healing = await write("apply native healing",
+                    ()=>applyVerifiedHealing(source,item,rollMessage,before[0].hp,plan.token));
                 if (remainingUses(source.items.get(item.id)) !== (previous.quantity - 1) * max + previous.uses - quantity) {
                     throw new Error("Inventory changed while healing was being applied.");
                 }
             }
         } else {
-            if (removal) await source.changeCarryType(removal, {carryType:"worn", inSlot:false});
-            if (equip) await source.changeCarryType(item, {carryType:item.system.usage.type, handsHeld:hands, inSlot:true});
+            if (removal) await write("stow equipment",()=>source.changeCarryType(removal,{carryType:"worn",inSlot:false}),
+                ()=>inventorySnapshot(plan)[0].items[removal.id]?.equipped===false);
+            if (equip) await write("ready equipment",()=>source.changeCarryType(item,
+                {carryType:item.system.usage.type,handsHeld:hands,inSlot:true}),
+                ()=>inventorySnapshot(plan)[0].items[item.id]?.equipped===true);
             const after = inventorySnapshot(plan)[0].items;
             if ((removal && after[removal.id]?.equipped !== false) || (equip && after[item.id]?.equipped !== true)) {
                 throw new Error("Foundry did not verify the equipment change.");
@@ -373,15 +403,9 @@ export async function executeInventory(actor, id, plan, before, flagScope) {
         }
     } catch (error) {
         console.error("Circe inventory", id, error);
-        if (debited) {
-            try {
-                if (await reverseUnmovedPayment(plan,before,debited,credited)) return save("failed");
-            } catch (rollbackError) {
-                console.error("Circe inventory payment rollback",id,rollbackError);
-            }
-        }
-        const unchanged = JSON.stringify(inventorySnapshot(plan)) === JSON.stringify(before);
-        return save(unchanged && kind !== "use" && kind !== "ammo" ? "failed" : "review");
+        // A rejected or disconnected write may have reached Foundry. Preserve
+        // earlier steps and let the GM reconcile rather than compensating blindly.
+        return save(issued ? "review" : "failed");
     } finally {
         healingRoll?.close();
     }

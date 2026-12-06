@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canLootParticipant,cannotFight,combatantHealth,encounterXP,escrowXP,outcomeIssue,resolutionBlocksActions } from "../Foundry/circe-pf2e-gm/encounter-resolution.mjs";
+import { canLootParticipant,cannotFight,combatantHealth,encounterXP,escrowXP,settleEncounterXP,outcomeIssue,resolutionBlocksActions } from "../Foundry/circe-pf2e-gm/encounter-resolution.mjs";
 
 const actor=(statuses=[], hp=8) => ({
   uuid:"Actor.example",isDead:statuses.includes("dead"),statuses:new Set(statuses),
@@ -69,4 +69,31 @@ test("manual takeover permits the GM to reconcile mechanics while a saved result
   assert.equal(resolutionBlocksActions({pending:true,intervention:{current:{status:"manual"}}}),false);
   assert.equal(resolutionBlocksActions({final:true,intervention:{current:{status:"manual"}}}),true);
   assert.equal(resolutionBlocksActions({offer:{id:"pending"}}),true);
+});
+
+test("XP recovery serializes awards and blocks queued writes after an uncertain result",async()=>{
+  globalThis.game={user:{isActiveGM:true}};
+  const receipts={};
+  let writes=0, disconnect=false;
+  const pc={type:"character",uuid:"Actor.xp-recovery",isOwner:true,system:{details:{xp:{value:0}}},
+    getFlag:()=>receipts,async update(patch){
+      await Promise.resolve();
+      writes++;
+      this.system.details.xp.value=patch["system.details.xp.value"];
+      for(const field of Object.keys(patch).filter(key=>key.includes(".encounterXP.")))
+        receipts[field.split(".").at(-1)]=patch[field];
+      if(disconnect)throw Error("acknowledgement lost");
+    }};
+  await Promise.all([settleEncounterXP(pc,"first",25),settleEncounterXP(pc,"second",15)]);
+  assert.equal(pc.system.details.xp.value,40);
+  disconnect=true;
+  const interrupted=await Promise.allSettled([settleEncounterXP(pc,"third",10),settleEncounterXP(pc,"fourth",20)]);
+  assert.deepEqual(interrupted.map(result=>result.status),["rejected","rejected"]);
+  assert.equal(pc.system.details.xp.value,50);
+  disconnect=false;
+  await settleEncounterXP(pc,"third",10);
+  assert.equal(writes,3);
+  assert.equal(pc.system.details.xp.value,50);
+  await settleEncounterXP(pc,"fourth",20);
+  assert.equal(pc.system.details.xp.value,70);
 });

@@ -55,6 +55,22 @@ class InventoryHistoryTests(MemoryFixture):
             self.memory.inventory_history.record(payload)
         self.assertEqual(self.memory.recent("freight"), [])
 
+    def test_disconnected_claim_is_visible_only_to_owner_and_retired_ids_cannot_restart(self):
+        payload = self.payload()
+        self.assertTrue(self.memory.inventory_history.begin(payload)["claimed"])
+        self.memory = self.open_memory()
+        self.assertEqual(self.memory.inventory_history.status(payload)["open_id"], payload["transaction_id"])
+        self.assertIsNone(self.memory.inventory_history.status({**payload,"actor_uuid":"Actor.other"})["open_id"])
+        self.assertTrue(self.memory.inventory_history.close(payload)["closed"])
+        self.assertIn("closed after review", self.memory.inventory_history.begin(payload)["error"])
+        self.assertEqual(self.memory.recent("freight"), [])
+
+    def test_close_cannot_be_undone_by_a_delayed_claim(self):
+        payload = self.payload()
+        self.assertTrue(self.memory.inventory_history.close(payload)["closed"])
+        self.assertIn("error", self.memory.inventory_history.begin(payload))
+        self.assertIsNone(self.memory.inventory_history.status(payload)["open_id"])
+
     def test_native_inventory_requests_are_served_while_narration_holds_the_bridge_lock(self):
         server = circe_bridge.BridgeServer(("127.0.0.1", 0), circe_bridge.TesterHandler)
         Thread(target=server.serve_forever, daemon=True).start()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
-import {applyVerifiedHealing, capturedHealing, executeInventory, inventorySnapshot, parseInventoryCommand, planInventory} from "../Foundry/circe-pf2e-gm/inventory.mjs";
+import {applyVerifiedHealing, capturedHealing, executeInventory, inventoryRecovery, inventorySnapshot, parseInventoryCommand, planInventory} from "../Foundry/circe-pf2e-gm/inventory.mjs";
 
 class Coins {
     constructor(cp) { this.copperValue = cp; }
@@ -127,7 +127,7 @@ test("a partial mutation is held for reconciliation and never replays", async ()
     await assert.rejects(executeInventory(hero,"new",plan,before,"circe"),/reconciliation/);
 });
 
-test("a failed quoted trade reverses verified coin movements when neither inventory moved", async () => {
+test("a disconnected quoted trade preserves confirmed coin movements for GM reconciliation", async () => {
     const hero=actor("Hero","character",302), shop=actor("Smith","merchant",50);
     shop.items.contents.push(item("Dagger",4));
     shop.transferItemToActor = async () => { throw new Error("item write failed"); };
@@ -135,11 +135,17 @@ test("a failed quoted trade reverses verified coin movements when neither invent
     const plan=planInventory(hero,command,[hero,shop]);
     assert.equal(plan.price,250);
     const before=inventorySnapshot(plan);
-    assert.equal((await executeInventory(hero,"quote-rollback",plan,before,"circe")).state,"failed");
-    assert.deepEqual(inventorySnapshot(plan),before);
+    const interrupted=await executeInventory(hero,"quote-rollback",plan,before,"circe");
+    assert.equal(interrupted.state,"review");
+    assert.deepEqual(interrupted.confirmed,["payer debit","payee credit"]);
+    assert.equal(interrupted.issued,"item transfer");
+    assert.equal(inventoryRecovery(interrupted),"review");
+    assert.equal(hero.inventory.coins.copperValue,52);
+    assert.equal(shop.inventory.coins.copperValue,300);
+    assert.equal(shop.items.contents[0].quantity,4);
     hero.items.contents.push(item("Sword",1));
-    assert.throws(()=>planInventory(hero,parseInventoryCommand("(sell Sword | Smith | 1 | 6 sp)"),[hero,shop]),
-        /Smith has insufficient funds for 6 sp/);
+    assert.throws(()=>planInventory(hero,parseInventoryCommand("(sell Sword | Smith | 1 | 4 gp)"),[hero,shop]),
+        /Smith has insufficient funds for 4 gp/);
 });
 test("natural potion labels resolve to owned consumables and verify native activation", async () => {
     const hero=actor("Hero","character",0);
@@ -194,4 +200,24 @@ test("native roll provenance and final HP are checked at low, nearly full, and f
         assert.equal(applied, value===10 ? 0 : 1);
     }
     await assert.rejects(applyVerifiedHealing(hero,potion,message,{value:3,max:10}), /HP changed/);
+});
+
+test("losing the final journal acknowledgement preserves an executing intent without replaying native writes", async () => {
+    const hero=actor("Hero","character",500), shop=actor("Smith","merchant",10);
+    shop.items.contents.push(item("Dagger",2));
+    const plan=planInventory(hero,parseInventoryCommand("(buy Dagger | Smith)"),[hero,shop]);
+    const before=inventorySnapshot(plan), persist=hero.setFlag;
+    hero.setFlag=async (scope,key,value)=>{
+        if (value.restarted.state==="completed") throw Error("process lost after native write");
+        await persist(scope,key,value);
+    };
+    await assert.rejects(executeInventory(hero,"restarted",plan,before,"circe"),/process lost/);
+    const entry=hero.getFlag().restarted;
+    assert.equal(entry.state,"executing");
+    assert.equal(inventoryRecovery(entry),"review");
+    assert.equal((await executeInventory(hero,"restarted",plan,before,"circe")).state,"executing");
+    assert.equal(hero.items.contents[0].quantity,1);
+    assert.equal(hero.inventory.coins.copperValue,400);
+    assert.equal(inventoryRecovery({state:"pending",protocol:2}),"close");
+    assert.equal(inventoryRecovery({state:"pending"}),"review");
 });

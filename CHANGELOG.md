@@ -2,6 +2,16 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.31 · 2026-12-06
+
+- Bridge `10.1.0-dev.31`, Foundry module `9.28.0`.
+- Inventory records which native write was issued and which earlier steps Foundry confirmed. An interrupted write goes to GM review without replaying the transaction or undoing uncertain payments.
+- Circe resends saved Foundry receipts when the inventory ledger reconnects. A reviewed and closed request cannot be reopened by a delayed message.
+- Supply days stay open if Foundry cannot finish a required fatigue change. Reconciliation checks the food and water already consumed before retrying the remaining condition work.
+- XP awards to the same actor run in order. A lost acknowledgement pauses queued awards, while a saved Foundry receipt protects XP that was already applied.
+- Tested a Foundry server crash after a confirmed HP write, plus interrupted spells, rewards, travel, supplies, rest, and preparations. Uncertain results still go through GM review.
+- See the [crash recovery audit](docs/CRASH-RECOVERY.md) for what still needs manual review.
+
 ## v10.1.0-dev.30
 
 - Bridge `10.1.0-dev.30`, Foundry module `9.27.0`.

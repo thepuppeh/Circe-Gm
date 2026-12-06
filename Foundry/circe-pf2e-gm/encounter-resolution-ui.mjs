@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { viewedEncounter } from "./combat.mjs";
-import { canLootParticipant, cannotFight, combatantHealth, encounterParticipants, encounterXP, escrowXP,
+import { canLootParticipant, cannotFight, combatantHealth, encounterParticipants, encounterXP, settleEncounterXP,
   outcomeIssue, outcomes, resolutionFlag, resolutionState } from "./encounter-resolution.mjs";
 import { changeIntervention, renderIntervention, requestGMIntervention } from "./gm-intervention.mjs";
 
@@ -296,9 +296,7 @@ async function applyAward(record) {
   const actors = [...new Set(record.participants.filter(p=>p.pc).map(p=>p.actor))];
   for (const uuid of actors) {
     const actor = await fromUuid(uuid);
-    const update = escrowXP(actor,record.id,record.xp);
-    if (update) await actor.update(update);
-    if (actor.getFlag(scope,"encounterXP")?.[record.id] !== record.xp) throw Error("Foundry did not verify the XP receipt.");
+    await settleEncounterXP(actor,record.id,record.xp);
     await bridge("encounter-reward",{encounter:record.id,reward:"xp-"+actor.id,actor:uuid,kind:"xp"});
   }
   dockNotice = record.xp + " XP per participant verified in Foundry.";

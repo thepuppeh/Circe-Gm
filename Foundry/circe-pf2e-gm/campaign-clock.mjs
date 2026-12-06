@@ -498,12 +498,17 @@ async function settleSupplyDay(doc,state) {
 }
 
 async function finishSupplyDay(survival,plan) {
-  recordSupplyDay(survival,plan);
+  // The day marker is the receipt for the whole settlement. Do not advance it
+  // if any actor's native fatigue change is still waiting for GM reconciliation.
+  const projected=foundry.utils.deepClone(survival);
+  recordSupplyDay(projected,plan);
   for (const row of plan.rows) {
-    const member=supplyMember(survival,row.id),actor=game.actors.get(row.id);
+    const member=supplyMember(projected,row.id),actor=game.actors.get(row.id);
     if (!actor?.isOwner || !clockGM()) throw Error("Check who can update the affected actor’s Fatigued condition.");
     await reconcileSupplyFatigue(actor,member,fatigueRequired(member));
+    supplyMember(survival,row.id).fatigueId=member.fatigueId;
   }
+  Object.assign(survival,projected);
 }
 
 export function updateSurvival(kind,input={}) {
@@ -749,8 +754,10 @@ export function interveneClock(kind,id) {
         camp.pending=null;
       }
       if (survival?.pending?.id===current.key) {
-        if (survival.pending.kind==="daily" && survival.next===survival.pending.plan.tick) {
+        if (survival.pending.kind==="daily") {
           const plan=survival.pending.plan;
+          if (![plan.tick,plan.tick+DAY].includes(survival.next))
+            throw Error("The supply boundary changed. Review the current clock and supplies.");
           if (kind==="intervention-resume") {
             if (!plan.changes.every(verifiedSupplySpend))
               throw Error("Match the planned consumption to the current native inventory, or Skip the unverified meal.");

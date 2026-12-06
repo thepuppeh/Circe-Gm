@@ -2,7 +2,7 @@
 
 Circe is a local AI gamemaster for Pathfinder 2e. I started her because I wanted a GM that could remember a campaign from one session to the next and run it using the actual game rules. The bigger idea is a world where people and places keep changing even when the party is somewhere else. For now, Circe narrates the game and Foundry VTT handles the mechanics.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.30/Circe-GM-v10.1.0-dev.30-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.31/Circe-GM-v10.1.0-dev.31-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What Circe does
 
@@ -46,13 +46,17 @@ Ollama runs the models locally, and a Python bridge connects them to Foundry. SQ
 
 ## Where it stands
 
-This is still a prerelease. Circe can misread unusual actions, choose a poor discretionary DC, or miss the right rulebook page. In dev.30, the public rules lookup shows pages to check while the GM makes the ruling. Shopping and travel panels are the paths I’d use when a chat request needs to work reliably. [Combined-query notes](docs/COMBINED-QUERIES.md) · [Rules test notes](docs/RULES-ADJUDICATION.md)
+This is a development prerelease. Circe can still misread an unusual action, choose a poor DC, or miss a rulebook page. I’d use the shopping and travel panels when a chat request needs to work reliably. [Combined-query notes](docs/COMBINED-QUERIES.md) · [Rules lookup guide](docs/RULES-ADJUDICATION.md)
+
+Dev.31 makes it safer to pick up after an interrupted action. Circe keeps track of what Foundry confirmed, so she can leave completed changes in place and hand anything uncertain back to the GM. [Crash-recovery notes](docs/CRASH-RECOVERY.md)
+
+I’m treating version 1.0 as the start of public beta. After that, I’ll use gameplay feedback to work on bugs, balance, reliability, and performance.
 
 Longer term, I’d like the wilderness to have its own creature populations and see how that changes the stories that come out of it.
 
 ![Circe’s twelve-section development roadmap](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.30/Circe-Living-World-Roadmap-dev.30.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.31/Circe-Living-World-Roadmap-dev.31.png)
 
 If you’d like to try Circe, talk about the project, or see where it goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

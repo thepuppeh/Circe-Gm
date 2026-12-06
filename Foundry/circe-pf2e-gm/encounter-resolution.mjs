@@ -93,6 +93,24 @@ export function escrowXP(actor, key, amount) {
   return {"system.details.xp.value":xp.value+amount,["flags."+scope+".encounterXP."+key]:amount};
 }
 
+const awardingXP = new Map();
+
+export async function settleEncounterXP(actor, key, amount) {
+  const prior=awardingXP.get(actor?.uuid);
+  const issue=async()=>{
+    if (!game.user.isActiveGM) throw Error("Only the active GM can award XP.");
+    const update=escrowXP(actor,key,amount);
+    if (update) await actor.update(update);
+    if (actor.getFlag("circe-pf2e-gm","encounterXP")?.[key]!==amount)
+      throw Error("Foundry did not verify the XP receipt.");
+  };
+  if (!actor?.uuid) return issue();
+  const next=prior ? prior.then(issue) : Promise.resolve().then(issue);
+  awardingXP.set(actor.uuid,next);
+  try {await next;}
+  finally {if (awardingXP.get(actor.uuid)===next) awardingXP.delete(actor.uuid);}
+}
+
 export function canLootParticipant(participant, member, surrenderedLoot) {
   if (participant?.hidden || participant?.side !== "opposition" || !member?.actor || participant.actor !== member.actor.uuid) return false;
   const state = combatantHealth(member).state;

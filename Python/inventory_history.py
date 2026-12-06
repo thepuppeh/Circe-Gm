@@ -59,6 +59,9 @@ class InventoryHistory:
                     PRIMARY KEY (campaign, transaction_id));
                 CREATE TABLE IF NOT EXISTS inventory_transaction_claims(
                     campaign TEXT PRIMARY KEY, transaction_id TEXT NOT NULL, actor_uuid TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS retired_inventory_transactions(
+                    campaign TEXT NOT NULL, transaction_id TEXT NOT NULL, actor_uuid TEXT NOT NULL,
+                    PRIMARY KEY (campaign, transaction_id));
                 CREATE UNIQUE INDEX IF NOT EXISTS inventory_healing_roll_once ON verified_inventory_transactions(
                     campaign, json_extract(receipt,'$.healing.message_id'))
                     WHERE json_type(receipt,'$.healing')='object';
@@ -81,18 +84,35 @@ class InventoryHistory:
                                (campaign, ident)).fetchone()
             if prior:
                 return {"error":"This transaction ID is already complete."}
+            retired = db.execute("SELECT 1 FROM retired_inventory_transactions WHERE campaign=? AND transaction_id=?",
+                                 (campaign, ident)).fetchone()
+            if retired:
+                return {"error":"This transaction ID was closed after review."}
             claim = db.execute("SELECT transaction_id FROM inventory_transaction_claims WHERE campaign=?", (campaign,)).fetchone()
             if claim:
                 return {"error":f"An earlier transaction is open. Check Foundry and use (inventory-resolve {claim['transaction_id']}) if interrupted."}
             db.execute("INSERT INTO inventory_transaction_claims VALUES(?,?,?)", (campaign, ident, actor))
         return {"claimed":True}
 
+    def status(self, payload):
+        campaign, _, actor = self.key({**payload, "transaction_id":"inventory-status"})
+        with self.memory.connect() as db:
+            row = db.execute("SELECT transaction_id FROM inventory_transaction_claims WHERE campaign=? AND actor_uuid=?",
+                             (campaign, actor)).fetchone()
+        return {"open_id":row["transaction_id"] if row else None}
+
     def close(self, payload):
         key = self.key(payload)
         with self.memory.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for table in ("inventory_transaction_claims", "verified_inventory_transactions",
+                          "retired_inventory_transactions"):
+                row = db.execute(f"SELECT actor_uuid FROM {table} WHERE campaign=? AND transaction_id=?", key[:2]).fetchone()
+                if row and row["actor_uuid"] != key[2]:
+                    return {"closed":False}
+            db.execute("INSERT OR IGNORE INTO retired_inventory_transactions VALUES(?,?,?)", key)
             db.execute("DELETE FROM inventory_transaction_claims WHERE campaign=? AND transaction_id=? AND actor_uuid=?", key)
-            remaining = db.execute("SELECT 1 FROM inventory_transaction_claims WHERE campaign=? AND transaction_id=?", key[:2]).fetchone()
-        return {"closed":not remaining}
+        return {"closed":True}
 
     def record(self, payload):
         campaign, ident, actor = self.key(payload)

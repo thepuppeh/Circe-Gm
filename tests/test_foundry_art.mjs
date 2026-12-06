@@ -596,10 +596,15 @@ test("inventory intervention leaves uncertain writes alone and reconciles only w
     await context.reviewInventoryWrite("bridge","world",sourceActor,id,"Reload supplies");
     assert.equal(records[id].state,"review");
     assert.deepEqual(actions,[]);
-    context.requestGMIntervention = async () => "intervention-resume";
+    let repeated = false;
+    context.requestGMIntervention = async () => { repeated = true; return "intervention-resume"; };
     await context.reviewInventoryWrite("bridge","world",sourceActor,id,"Reload supplies");
+    assert.equal(repeated,false);
+    assert.deepEqual(actions,[]);
+    context.inventoryWriteActive = () => true;
+    await assert.rejects(context.reconcileInventoryWrite("bridge","world",sourceActor,id),/current inventory write/);
+    context.inventoryWriteActive = () => false;
+    await context.reconcileInventoryWrite("bridge","world",sourceActor,id);
     assert.equal(records[id].state,"acknowledged");
-    assert.deepEqual(actions,[[id,"inventory-close"]]);
-    await context.reviewInventoryWrite("bridge","world",sourceActor,id,"Reload supplies");
     assert.deepEqual(actions,[[id,"inventory-close"]]);
 });

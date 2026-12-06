@@ -52,7 +52,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.30"
+BRIDGE_VERSION = "10.1.0-dev.31"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -2650,7 +2650,7 @@ class TesterHandler(BaseHTTPRequestHandler):
             return self.send_result(result)
         if not RULESET.accepts_payload(data):
             return self.send_error(400)
-        if data.get("action") in {"inventory-begin", "inventory-close", "inventory-receipt"}:
+        if data.get("action") in {"inventory-begin", "inventory-close", "inventory-receipt", "inventory-status"}:
             # Foundry can confirm or reconcile a transaction while narration is running.
             # SQLite already serializes claims and rejects duplicate receipts.
             action = data["action"]
@@ -2661,7 +2661,7 @@ class TesterHandler(BaseHTTPRequestHandler):
                     result = {"error":"Campaign memory unavailable."}
                 else:
                     ledger = MEMORY.inventory_history
-                    result = {"inventory-begin":ledger.begin, "inventory-close":ledger.close,
+                    result = {"inventory-begin":ledger.begin, "inventory-close":ledger.close, "inventory-status":ledger.status,
                               "inventory-receipt":ledger.record}[action](data)
             except (OSError, sqlite3.Error, ValueError) as error:
                 result = {"error":str(error)}

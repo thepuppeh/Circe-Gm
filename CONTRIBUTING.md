@@ -16,6 +16,8 @@ Pre-releases use a suffix such as `vX.Y.Z-rc.1`. Record the bridge version repor
 
 For the current vault configuration change, `10.1.0-dev.1` is a candidate pre-release version because the original default still works and portable configuration is additive. Include the documented migration step for hand-edited launchers when packaging an update. Making a previously optional setting mandatory without a compatible fallback would require a major bump, including for a pre-release targeting that major version.
 
+Current development builds are prereleases. The project’s 1.0 milestone opens the public beta. Beta updates will address gameplay feedback, bugs, balance, reliability, and performance. Completing the initial roadmap is the point at which public beta testing can begin.
+
 ## Development snapshots and tags
 
 A commit ID identifies any development snapshot. To give a chosen snapshot a durable name, use an annotated tag such as `snapshot-YYYYMMDD-N`, where `N` distinguishes snapshots on the same date. Snapshot tags are outside the SemVer release sequence. Include the commit, test coverage, known gaps, and component versions in the annotation or accompanying notes.

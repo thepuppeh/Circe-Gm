@@ -6,14 +6,14 @@ import "./exploration-ui.mjs";
 import "./rest-camp-ui.mjs";
 import { requestGMIntervention } from "./gm-intervention.mjs";
 import { bindEncounterResolution } from "./encounter-resolution-ui.mjs";
-import {executeInventory, inventoryReceipt, inventorySnapshot, parseInventoryCommand, planInventory} from "./inventory.mjs";
+import {executeInventory, inventoryReceipt, inventoryRecovery, inventorySnapshot, inventoryWriteActive, parseInventoryCommand, planInventory} from "./inventory.mjs";
 import {formatCurrency, merchandisePrice} from "./currency.mjs";
 import {merchantWindowClass} from "./merchant-window.mjs";
 import {eligibleMerchandise} from "./merchant-stock.mjs";
 import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.27.0";
+const MODULE_VERSION = "9.28.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -288,6 +288,18 @@ Hooks.once("ready", () => {
                 await sendToPython("gm",text);
             }));
         };
+    }
+    if (game.user.isActiveGM) {
+        // Only redeliver confirmed receipts at startup. Uncertain actions are
+        // reviewed when the GM next opens the inventory path.
+        try {
+            const actor=getActiveActor(), campaign=game.world.id, url="http://127.0.0.1:38765/tester";
+            if (Object.keys(actor.getFlag(MODULE_ID,"inventoryJournal") ?? {}).length)
+                void inventoryBridgeRequest(url,campaign,actor,undefined,"inventory-status").then(({open_id:id})=>{
+                    const entry=actor.getFlag(MODULE_ID,"inventoryJournal")?.[id];
+                    if (inventoryRecovery(entry)==="receipt") return deliverInventoryReceipt(url,campaign,actor,id,entry);
+                }).catch(error=>console.warn("Circe inventory reconnect",error));
+        } catch { /* No player character is bound yet. */ }
     }
     console.info("Circe PF2e GM " + MODULE_VERSION + ": chat handler ready");
     CHAT_COMMANDS[MODULE_ID + "-mode"] = {
@@ -945,14 +957,37 @@ function reportNativeOutcome(url, campaign, actor, traceParent, kind, result) {
             trace_parent:traceParent,kind,result}),signal:AbortSignal.timeout(5000)}).catch(() => {});
 }
 
+async function deliverInventoryReceipt(url, campaign, actor, id, entry, traceParent) {
+    const answer=await inventoryBridgeRequest(url,campaign,actor,id,"inventory-receipt",entry.receipt,traceParent);
+    if (!answer?.recorded) throw new Error(answer?.error ?? "The campaign ledger did not acknowledge the receipt.");
+    return answer.text;
+}
+
 async function postInventoryReceipt(url, campaign, actor, id, entry, traceParent) {
     try {
-        const answer = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-receipt",entry.receipt,traceParent);
-        if (answer?.recorded) return answer.text;
+        return await deliverInventoryReceipt(url,campaign,actor,id,entry,traceParent);
     } catch (error) {
         console.warn("Circe inventory receipt was not delivered", error);
+        return "Foundry confirmed the transaction. Circe will sync the receipt when the ledger reconnects and inventory is used again.";
     }
-    return `Foundry confirmed the transaction. To sync the campaign record, use (receipt ${id}).`;
+}
+
+async function settleInventory(url,campaign,actor) {
+    const {open_id:id}=await inventoryBridgeRequest(url,campaign,actor,undefined,"inventory-status");
+    if (id===null) return true;
+    if (typeof id!=="string") throw new Error("The inventory ledger is unavailable. Try again after reconnecting.");
+    const entry=actor.getFlag(MODULE_ID,"inventoryJournal")?.[id];
+    switch (inventoryRecovery(entry)) {
+        case "receipt":
+            await deliverInventoryReceipt(url,campaign,actor,id,entry);
+            return true;
+        case "close":
+            await closeInventoryWrite(url,campaign,actor,id,entry);
+            return true;
+        default:
+            await reviewInventoryWrite(url,campaign,actor,id,entry?.receipt?.item ?? "interrupted inventory request");
+            return false;
+    }
 }
 
 async function runInventoryCommand(url, campaign, actor, command, traceParent, encounterLoot) {
@@ -967,31 +1002,46 @@ async function runInventoryCommand(url, campaign, actor, command, traceParent, e
     }
 }
 
+const skippedInventoryReviews = new Set();
+
 async function reviewInventoryWrite(url, campaign, actor, id, action) {
+    if (skippedInventoryReviews.has(id)) {
+        ui.notifications.warn("Inventory is held for GM review. Use (inventory-resolve " + id + ") when ready.");
+        return;
+    }
+    const entry=actor.getFlag(MODULE_ID,"inventoryJournal")?.[id];
+    const verified=entry?.confirmed?.length ? "Confirmed steps: " + entry.confirmed.join(", ") + ". " : "";
+    const uncertain=entry?.issued ? "Last issued: " + entry.issued + ". " : "";
     const decision = await requestGMIntervention({
         key:id, category:"unverified", intent:"Resolve " + action + " for " + actor.name,
-        reason:"Review both Foundry inventories and any affected currency or HP. Resume confirms the review without replaying the transaction. Skip leaves the receipt open for later review.",
+        reason:verified + uncertain + "Compare both Foundry inventories and affected currency or HP. Resume confirms your review. Skip dismisses this prompt and keeps the write on hold.",
     });
     if (decision === "intervention-resume") await reconcileInventoryWrite(url,campaign,actor,id);
+    if (decision === "intervention-skip") skippedInventoryReviews.add(id);
+}
+
+async function closeInventoryWrite(url,campaign,actor,id,entry) {
+    const result = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-close");
+    if (!result.closed) throw new Error(result.error ?? "The open request belongs to a different character.");
+    const journal = actor.getFlag(MODULE_ID,"inventoryJournal") ?? {};
+    if (journal[id]?.state !== "completed")
+        await actor.setFlag(MODULE_ID,"inventoryJournal",{...journal,[id]:{...entry,state:"acknowledged"}});
+    skippedInventoryReviews.delete(id);
 }
 
 async function reconcileInventoryWrite(url, campaign, actor, id) {
-    const journal = actor.getFlag(MODULE_ID, "inventoryJournal") ?? {};
-    const entry = journal[id];
-    if (entry && !["pending", "review", "failed"].includes(entry.state)) return;
+    if (inventoryWriteActive(actor)) throw new Error("Wait for the current inventory write before reviewing it.");
+    const entry = actor.getFlag(MODULE_ID, "inventoryJournal")?.[id];
+    if (entry?.state==="completed") return deliverInventoryReceipt(url,campaign,actor,id,entry);
     if (!await foundry.applications.api.DialogV2.confirm({window:{title:"Reconcile inventory transaction"},
         content:"<p>Confirm only after checking and reconciling both Foundry inventories and any affected currency or HP. This closes the interrupted request without reapplying it.</p>",
         rejectClose:false})) return;
-    const result = await inventoryBridgeRequest(url,campaign,actor,id,"inventory-close");
-    if (!result.closed) throw new Error("The open request belongs to a different character.");
-    const latestJournal = actor.getFlag(MODULE_ID, "inventoryJournal") ?? {};
-    if (latestJournal[id]?.state !== "completed") {
-        await actor.setFlag(MODULE_ID, "inventoryJournal", {...latestJournal,[id]:{...entry,state:"acknowledged"}});
-    }
+    await closeInventoryWrite(url,campaign,actor,id,entry);
 }
 
 async function applyInventoryCommand(url, campaign, actor, command, traceParent, encounterLoot) {
     if (game.user.id !== game.users.activeGM?.id || !actor.isOwner) throw new Error("The active GM must confirm inventory changes.");
+    if (inventoryWriteActive(actor)) throw new Error("An inventory write is still running.");
     const {kind, fields} = command;
     const combatBefore = combatView(actor);
     const journal = actor.getFlag(MODULE_ID, "inventoryJournal") ?? {};
@@ -1012,8 +1062,11 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent,
     if (combatBefore.state === "active" && combatBefore.participating) {
         return say("Use the native PF2e sheet for inventory changes during the encounter.", actor);
     }
-    const interrupted = Object.keys(journal).find(id => ["pending", "review"].includes(journal[id].state));
-    if (interrupted) throw new Error(`Reconcile Foundry inventory first, then use (inventory-resolve ${interrupted}).`);
+    if (!await settleInventory(url,campaign,actor)) return;
+    const latestJournal=actor.getFlag(MODULE_ID,"inventoryJournal") ?? {};
+    const interrupted=Object.keys(latestJournal).find(id=>["pending","executing","review"].includes(latestJournal[id].state));
+    if (interrupted) return reviewInventoryWrite(url,campaign,actor,interrupted,
+        latestJournal[interrupted].receipt?.item ?? "interrupted inventory request");
     const plan = planInventory(actor, command, game.actors.contents,encounterLoot);
     const before = inventorySnapshot(plan);
     const receipt = inventoryReceipt(plan);
