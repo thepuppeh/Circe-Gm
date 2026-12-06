@@ -38,6 +38,7 @@
       "pf2e_retries.py",
       "portrait_metadata.py",
       "request_trace.py",
+      "rest_camp.py",
       "scene_protocol.py",
       "settlement_examples.json",
       "survival.py"
@@ -54,6 +55,9 @@
       "survival.mjs",
       "survival-foundry.mjs",
       "survival-ui.mjs",
+      "rest-camp.mjs",
+      "rest-foundry.mjs",
+      "rest-camp-ui.mjs",
       "world-map.mjs",
       "combat-actions-ui.mjs",
       "combat-actions.css",

@@ -2,7 +2,7 @@
 
 I started Circe because I wanted a proper local AI gamemaster for Pathfinder 2e. I wanted her to remember who I'd met, follow the rules, and let me wander off the obvious path. Eventually I'd like her to run a living world that keeps going when the party is somewhere else. Right now, **Foundry VTT handles the Pathfinder 2e mechanics**, and Circe runs the story.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.25/Circe-GM-v10.1.0-dev.25-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.26/Circe-GM-v10.1.0-dev.26-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What she can do now
 
@@ -38,6 +38,10 @@ A traveller, hazard or hostile encounter can interrupt a trip. I can play it out
 
 If I want food and water to matter, I can turn on supplies in the World Map. It shows what we’re carrying, how far it’ll stretch, and who’s getting hungry, thirsty or fatigued. I can buy rations, refill waterskins or spend time foraging. There’s also a more detailed mode for tracking exertion and Hustle. [Supplies and survival guide](docs/SURVIVAL.md)
 
+### Rest and camp
+
+I can camp alone, put the party on rotating watches, or settle into a room we’ve secured. If something wakes us up, Circe remembers how much sleep we got. Recovery and daily preparations are separate, and I still choose my prepared spells on the Foundry sheet. [Rest and Camp guide](docs/REST-CAMP.md)
+
 ## A look at Circe
 
 ![Circe Control Panel showing its services](docs/screenshots/control-panel.png)
@@ -56,11 +60,11 @@ The Windows ZIP is for 64-bit Windows. You’ll need Python 3.10+, Ollama, and F
 
 ## What’s next?
 
-Longer term, I’d like the wilderness to have its own creature populations, with encounters shaped by where those creatures live and move. I also want Circe to get better at telling the difference between a bit of atmosphere and a new fact about the party or the world.
+Longer term, I’d like the wilderness to have its own creature populations. In Phase 4F, I want Circe to keep narration grounded and handle questions that ask for several things at once. For now, the Rest and Camp panel is the reliable way to check recovery and preparations together.
 
-![Circe’s twelve-section roadmap, including exploration, survival, and future wilderness simulation](docs/roadmap.png)
+![Circe’s twelve-section roadmap, including exploration, survival, camping, and future wilderness simulation](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.25/Circe-Living-World-Roadmap-dev.25.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.26/Circe-Living-World-Roadmap-dev.26.png)
 
 If you want to try Circe, share how she gets on in your campaign, or just see where this goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

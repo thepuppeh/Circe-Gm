@@ -2,6 +2,15 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.26
+
+- Bridge `10.1.0-dev.26`, Foundry module `9.23.0`.
+- Added Rest and Camp for confirmed shelter, actual equipment, watch rotations and solo rest. Optional nighttime disturbances use the exploration encounter roster, with secret Perception checks and saved sleep progress.
+- Added verified physical recovery separately from the native daily recharge, with persistent 24-hour receipts and support for player-selected prepared spells.
+- Added a public camp context for narration. Uncertain condition changes, recovery, watch checks and daily resources use the shared GM handoff.
+- Verified interrupted rest across a Foundry restart, along with supply use, physical recovery, native recharge and duplicate prevention. A crash during a native recovery or recharge write still needs testing. Ambiguous deprivation, unusual sleep needs and special recharge rules need a GM ruling.
+- Phase 4F will cover compound natural-language queries, including messages that ask about both past healing and daily preparations.
+
 ## v10.1.0-dev.25
 
 - Bridge `10.1.0-dev.25`, Foundry module `9.22.0`.

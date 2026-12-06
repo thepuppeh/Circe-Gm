@@ -2,7 +2,7 @@
   "id": "circe-pf2e-gm",
   "title": "Circe PF2e GM",
   "description": "Local AI Gamemaster for PF2e: direct chat, memory, Obsidian evidence and automatic cached illustrations.",
-  "version": "9.22.0",
+  "version": "9.23.0",
   "compatibility": {
     "minimum": "13",
     "verified": "13"

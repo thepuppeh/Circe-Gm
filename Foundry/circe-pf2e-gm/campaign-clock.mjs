@@ -12,6 +12,9 @@ import {configureSupplyRules,deprivation,fatigueRequired,forecastSupplies,nextDe
   supplyBoundary,supplyMember,survivalState} from "./survival.mjs";
 import {confirmSupply,readSupplyStocks,reconcileSupplyFatigue,rollSubsist,spendNativeSupply,survivalParty,
   validateSubsist,verifiedSupplySpend} from "./survival-foundry.mjs";
+import {campPublic,campWatcher,planCamp,preparationEligibility,recordCampTime,remainingCampTime,restEligibility}
+  from "./rest-camp.mjs";
+import {bindCampMembers,prepareCampActor,recoverCampActor,restCandidates,rollCampWatch} from "./rest-foundry.mjs";
 
 const MODULE="circe-pf2e-gm";
 const endpoint="http://127.0.0.1:38765/tester";
@@ -41,6 +44,7 @@ export function registerClock() {
   game.settings.register(MODULE,"publicExploration",{scope:"world",config:false,type:Object,default:{},
     onChange:()=>Hooks.callAll("circe.exploration")});
   game.settings.register(MODULE,"publicSurvival",{scope:"world",config:false,type:Object,default:{}});
+  game.settings.register(MODULE,"publicCamp",{scope:"world",config:false,type:Object,default:{}});
 }
 
 export function travelDefaults() {return game.settings.get(MODULE,"geographyTravelDefaults") ?? {};}
@@ -98,8 +102,10 @@ export function clockSnapshot() {
     const {snapshot,withheld,position}=game.settings.get(MODULE,"publicExploration")??{};
     const verifiedGeography=geography??position;
     const supplies=game.settings.get(MODULE,"publicSurvival");
+    const camp=game.settings.get(MODULE,"publicCamp");
     return {...display,revision,events,geographyDefaults,geographyWithheld:geographyWithheld||withheld===true,exploration:snapshot,
       ...(supplies?.mode ? {supplies} : {}),
+      ...(camp?.status ? {camp} : {}),
       geography:verifiedGeography && {...verifiedGeography,...geographyDefaults}};
   } catch {return undefined;}
 }
@@ -141,6 +147,114 @@ export function explorationSite(state) {
       withheld:state.journey.private===true};
   }
   return {id:"scene:"+(scene?.id??"unplaced"),name:scene?.name??"Unplaced exploration"};
+}
+
+export function campSite(state,inputKind=state.camp?.kind) {
+  const scene=game.scenes?.viewed;
+  const place=state.geographicPosition?.location;
+  const privatePlace=state.geographicPosition?.private || place?.visibility==="hidden";
+  if (inputKind==="wilderness" && state.geographicPosition?.point) {
+    const point=state.geographicPosition.point;
+    return {id:place ? "map:"+place.id : "map-point:"+point.join(","),name:place?.name??"The current campsite",
+      withheld:Boolean(privatePlace),area:"wilderness"};
+  }
+  return {id:"scene:"+(scene?.id??"unplaced"),name:scene?.name??place?.name??"Unplaced campsite",
+    withheld:Boolean(privatePlace),area:inputKind==="dungeon"?"dungeon":inputKind==="wilderness"?"wilderness":
+      inputKind==="safe"?"building":"settlement"};
+}
+
+function campIsOpen(camp) {
+  return camp && ["planned","resting","paused"].includes(camp.status);
+}
+
+function confirmCampSite(state) {
+  if (!state.camp || campSite(state).id!==state.camp.site.id)
+    throw Error("Return to the recorded campsite before continuing this rest.");
+}
+
+export async function inspectCamp() {
+  const state=await clockState();
+  return {state,people:restCandidates(state.exploration),site:campSite(state),supplies:supplyOverview(state)};
+}
+
+export function updateCamp(kind,input={}) {
+  return serialized(async()=>{
+    const doc=await journal({create:true}),state=stateOf(doc),now=worldTick();
+    if (!clockConfig().mode || activeCombat() || state.operation?.status==="issued")
+      throw Error("Configure the campaign clock and finish the current encounter or time advance first.");
+    if (kind==="plan") {
+      if (campIsOpen(state.camp) || state.camp?.pending || state.intervention?.current || state.remaining)
+        throw Error("Resolve the current camp, activity or GM decision first.");
+      const members=bindCampMembers(restCandidates(state.exploration),input);
+      state.camp=planCamp(input,campSite(state,input.kind),members,foundry.utils.randomID(),now,state.camp);
+    } else {
+      const camp=state.camp;
+      if (!camp || input.camp!==camp.id) throw Error("The camp changed. Reopen the current plan.");
+      if (kind==="pause" && campIsOpen(camp)) {
+        camp.status="paused";
+        for (const member of camp.participants) member.streak=0;
+      }
+      else if (kind==="abandon" && !camp.pending && !state.intervention?.current) camp.status="abandoned";
+      else if (["recover","prepare","watch"].includes(kind)) {
+        await applyCampWork(doc,state,kind,input,now);
+        return;
+      } else throw Error("Choose an available action for this camp.");
+    }
+    await save(doc,state);
+  });
+}
+
+async function applyCampWork(doc,state,kind,input,now) {
+  const camp=state.camp;
+  if (camp.pending || (state.intervention?.current && kind!=="watch"))
+    throw Error("Resolve the current GM decision or pending native operation.");
+  confirmCampSite(state);
+  const member=camp.participants.find(row=>row.id===input.actor);
+  const actor=game.actors.get(member?.id);
+  if (!member || !actor?.isOwner) throw Error("Choose an owned participant from this camp.");
+  if (kind==="watch") {
+    const encounter=state.exploration?.encounters.find(row=>row.id===camp.encounter&&row.status==="open");
+    if (camp.detection || !encounter || campWatcher(camp,Math.max(0,camp.progress-1))?.id!==member.id ||
+        !Number.isInteger(input.dc) || input.dc<1 || input.dc>60)
+      throw Error("Choose the assigned watcher and a valid DC for this pending disturbance.");
+  }
+  const ledger=state.campHistory??={};
+  const past=ledger[member.id]??={};
+  const blocked=kind==="recover" ? restEligibility(camp,member,past,now) :
+    kind==="prepare" ? preparationEligibility(camp,member,past,now) : "";
+  if (blocked) throw Error(blocked);
+  const receipts=kind==="recover" ? camp.rest : kind==="prepare" ? camp.prep : null;
+  const operation={id:"camp-"+kind+"-"+camp.id+"-"+member.id,kind,actor:member.id};
+  camp.pending=operation;
+  if (receipts) {
+    receipts[member.id]={status:"issued",tick:now};
+    past[kind==="recover"?"restAt":"prepAt"]=now;
+  }
+  await save(doc,state);
+  try {
+    if (!clockGM() || activeCombat() || worldTick()!==now) throw Error("The clock, encounter or active GM changed.");
+    const supply=state.survival?.mode!=="disabled" ? state.survival?.members[member.id] : undefined;
+    if (kind==="watch") camp.detection=await rollCampWatch(actor,input.dc);
+    else {
+      const result=kind==="recover" ? await recoverCampActor(actor,camp,member,supply) :
+        await prepareCampActor(actor,input.effects);
+      receipts[member.id]={...result,status:"complete",tick:now};
+      if (kind==="recover" && supply) {
+        supply.awakeSince=now;
+        if (member.completed>=28800) {
+          if (member.longest>=28800) supply.sleepFatigue=false;
+          supply.hustle=0;
+          if (state.exploration?.actors[member.id]) state.exploration.actors[member.id].hustled=0;
+        }
+      }
+    }
+    camp.pending=null;
+  } catch (error) {
+    camp.pending.reason=error.message;
+    if (!state.intervention?.current)
+      ticket(state,operation.id,"Review camp "+kind,error.message,"unverified");
+    throw error;
+  } finally {await save(doc,state);}
 }
 
 export function journeyPace(state) {
@@ -276,6 +390,21 @@ async function publishSupplies(state) {
     await game.settings.set(MODULE,"publicSurvival",publicState);
 }
 
+async function publishCamp(state) {
+  const snapshot=campPublic(state.camp,{withheld:state.camp?.site.withheld===true});
+  if (state.camp) {
+    const current=restCandidates(state.exploration);
+    for (const [index,member] of state.camp.participants.entries()) {
+      const actor=current.find(row=>row.id===member.id);
+      if (!actor) continue;
+      Object.assign(snapshot.participants[index],{conditions:actor.conditions,hp:actor.hp,maxHP:actor.maxHP,
+        gear:actor.gear.map(({name,quantity})=>({name,quantity}))});
+    }
+  }
+  if (JSON.stringify(game.settings.get(MODULE,"publicCamp"))!==JSON.stringify(snapshot))
+    await game.settings.set(MODULE,"publicCamp",snapshot);
+}
+
 async function save(doc,state) {
   if (state.operation && state.operation.status!=="issued")
     state.receipts={...state.receipts,[state.operation.id]:state.operation};
@@ -283,6 +412,7 @@ async function save(doc,state) {
   readGeography(state);
   await publishExploration();
   await publishSupplies(state);
+  await publishCamp(state);
   mirrorExploration();
   await publish(state);
   Hooks.callAll("circe.clock");
@@ -318,6 +448,30 @@ function supplyIntervention(state) {
   }
   return false;
 }
+
+function recoverCampTime(state,operation) {
+  const camp=state.camp;
+  if (!camp || operation.camp!==camp.id || operation.status!=="complete") return;
+  recordCampTime(camp,operation);
+  if (!operation.campEncounter) return;
+  const exploration=explorationOf(state);
+  const id="camp-encounter-"+camp.id;
+  if (exploration.encounters.some(row=>row.id===id)) return;
+  camp.encounter=id;
+  exploration.current=id;
+  exploration.encounters.push({...operation.campEncounter,id,status:"open",tick:operation.target});
+  state.events.push({id,title:"Disturbance at camp · "+operation.campEncounter.title,tick:operation.target,
+    public:false,interrupt:true,status:"pending"});
+}
+
+function campIntervention(state) {
+  const pending=state.camp?.pending;
+  if (!pending || state.intervention?.current) return false;
+  ticket(state,pending.id,"Review interrupted camp "+pending.kind,
+    pending.reason??"Check the actor sheet and native result. Circe will not repeat an uncertain operation.","unverified");
+  return true;
+}
+
 
 async function settleSupplyDay(doc,state) {
   const survival=state.survival,now=worldTick();
@@ -425,7 +579,10 @@ async function finishSubsist(doc,state) {
 async function settleSleep(doc,state) {
   const survival=state.survival,now=worldTick();
   if (survival.pending || state.intervention?.current || activeCombat() || !clockGM()) return;
+  const sleeping=state.operation?.kind==="camp"&&state.operation.target===now ? state.camp : null;
   const due=survivalParty(state.exploration).filter(actor=>{
+    if (sleeping?.participants.some(member=>member.id===actor.id) &&
+        campWatcher(sleeping,Math.max(0,sleeping.progress-1))?.id!==actor.id) return false;
     const deadline=sleepDeadline(survival,actor);
     return deadline!==null&&deadline<=now;
   });
@@ -465,6 +622,7 @@ function reconcile(state) {
     recordJourneyAdvance(state,state.operation);
     recordExploration(state,state.operation);
     visitExplorationSite(state,state.operation);
+    recoverCampTime(state,state.operation);
     if (state.survival?.mode!=="disabled" && state.survival)
       recordExertion(state.survival,survivalParty(state.exploration),state.operation);
     changed=true;
@@ -479,7 +637,7 @@ function reconcile(state) {
     ticket(state,blocker.id,blocker.title,"This event is due. Resolve it in Foundry, then Resume, or Skip it.","unsupported");
     changed=true;
   }
-  return supplyIntervention(state)||changed;
+  return campIntervention(state)||supplyIntervention(state)||changed;
 }
 
 export function refreshClock() {
@@ -497,6 +655,7 @@ export function refreshClock() {
     else {
       await publish(state);
       await publishSupplies(state);
+      await publishCamp(state);
     }
     if (state.operation?.status==="complete" && state.operation.kind!=="adjust" && state.operation.target===worldTick())
       await finishSurvivalAdvance(doc,state);
@@ -569,6 +728,8 @@ export function interveneClock(kind,id) {
       if (encounter) {
         encounter.status=event?.status??"done";
         exploration.current=null;
+        if (state.camp?.encounter===encounter.id && state.camp.progress>=state.camp.duration)
+          state.camp.status="complete";
       }
       if (exploration?.work?.id===current.key && exploration.work.status==="review") {
         exploration.work.status="closed";
@@ -579,6 +740,14 @@ export function interveneClock(kind,id) {
         state.remaining=null;
       }
       const survival=state.survival;
+      const camp=state.camp;
+      if (camp?.pending?.id===current.key) {
+        const {kind:work,actor}=camp.pending;
+        if (work==="recover") camp.rest[actor].status="reconciled";
+        if (work==="prepare") camp.prep[actor].status="reconciled";
+        if (work==="watch") camp.detection={reviewed:true};
+        camp.pending=null;
+      }
       if (survival?.pending?.id===current.key) {
         if (survival.pending.kind==="daily" && survival.next===survival.pending.plan.tick) {
           const plan=survival.pending.plan;
@@ -627,7 +796,7 @@ export function discardRemainingTime() {
 export function positionParty(place) {
   return serialized(async()=>{
     const doc=await journal({create:true}),state=stateOf(doc);
-    if (activeCombat() || state.journey?.status==="underway" || state.intervention?.current ||
+    if (activeCombat() || campIsOpen(state.camp) || state.journey?.status==="underway" || state.intervention?.current ||
         state.operation?.status==="issued") throw Error("Resolve the current encounter or journey first.");
     const point=place?.geometry?.coordinates;
     if (place?.geometry?.type!=="Point" || !Array.isArray(point) || point.length!==2 ||
@@ -640,7 +809,7 @@ export function positionParty(place) {
 export function changeJourney(action,route) {
   return serialized(async()=>{
     const doc=await journal({create:true}),state=stateOf(doc);
-    if (activeCombat() || state.intervention?.current || state.operation?.status==="issued" || state.remaining)
+    if (activeCombat() || campIsOpen(state.camp) || state.intervention?.current || state.operation?.status==="issued" || state.remaining)
       throw Error("Resolve the current encounter, clock activity or GM decision first.");
     if (!state.geographicPosition || !clockConfig().mode) throw Error("Set the party’s map position and configure the clock first.");
     if (action==="cancel") {
@@ -672,6 +841,19 @@ async function explorationContextForAdvance(state,tick,site) {
     events:state.events.filter(event=>event.tick<=tick+allowance&&["pending","due"].includes(event.status)).map(event=>event.title)});
 }
 
+async function drawCampEncounter(state,now,limit,party) {
+  const camp=state.camp;
+  if (camp.encounterChecked || now+camp.window-camp.progress>limit) return null;
+  const exploration=explorationOf(state);
+  const scene=await explorationContextForAdvance(state,now,camp.site);
+  const elapsed=camp.window-camp.progress;
+  const setup={...exploration,config:{...exploration.config,chance:camp.chance},elapsed:0,nextAt:elapsed,seed:camp.id};
+  const watcher=campWatcher(camp,Math.max(0,camp.window-1));
+  const plan=planExploration(setup,elapsed,()=>({...scene(elapsed),area:camp.site.area,
+    route:false,watch:watcher?.id??null}),party,readEncounterActors(exploration.cards),nativeExplorationXP);
+  return {draw:true,entry:plan?.entry,target:now+elapsed};
+}
+
 export function advanceClock(request) {
   return serialized(async()=>{
     if (!clockGM()) throw Error("The active GM manages time and events.");
@@ -691,13 +873,28 @@ export function advanceClock(request) {
     const carry=state.remaining;
     const kind=request.resume ? carry?.kind : request.kind;
     const explicit=kind==="adjust";
+    const camping=["camp","preparations"].includes(kind);
+    const camp=camping ? state.camp : null;
+    if (camping) {
+      confirmCampSite(state);
+      if (request.camp!==camp.id || camp.pending || !(kind==="camp" ? campIsOpen(camp) :
+          camp.status==="complete" && Object.values(camp.rest).some(row=>row?.status==="complete")))
+        throw Error("The active camp or preparation status changed.");
+    } else if (campIsOpen(state.camp) && state.camp.status!=="paused" && !explicit) {
+      throw Error("Pause or finish sleeping before another time-consuming activity.");
+    } else if (campIsOpen(state.camp) && kind==="journey") {
+      throw Error("Finish or abandon camp before resuming the journey.");
+    }
     const journey=kind==="journey" ? state.journey : null;
     if (kind==="journey" && (journey?.status!=="underway" || request.journey!==journey.id || request.progress!==journey.spent ||
         !Number.isSafeInteger(request.minutes) || request.minutes<1 || request.minutes>480))
       throw Error("The journey changed. Select up to eight hours of confirmed travel.");
     const party=kind==="journey" || kind==="exploration" ? foundryExplorationParty(state.exploration) : [];
     const pace=journey ? journeyPace(state) : null;
-    const intended=request.resume ? carry?.target : explicit ? request.target : kind==="subsist" ?
+    const campSeconds=camping ? remainingCampTime(camp,kind) : 0;
+    const intended=camping ? now+(Number.isInteger(request.minutes)&&request.minutes>0 ?
+      Math.min(campSeconds,request.minutes*60) : campSeconds) :
+      request.resume ? carry?.target : explicit ? request.target : kind==="subsist" ?
       startSubsist(state,request.subsist??{},now) : journey ?
       now+Math.min(request.minutes*60,travelTiming(journey,pace),pace.limit) : now+checkedDuration(config,kind,request.minutes);
     if (!Number.isSafeInteger(intended) || intended===now || request.resume && intended<now)
@@ -708,7 +905,8 @@ export function advanceClock(request) {
     if (!explicit) {
       target=supplyBoundary(survival,now,target);
       target=nextDeprivation(survival,supplyActors,now,target);
-      target=nextSleepDeadline(survival,supplyActors,now,target);
+      const awake=kind==="camp" ? supplyActors.filter(actor=>!camp.participants.some(member=>member.id===actor.id)) : supplyActors;
+      target=nextSleepDeadline(survival,awake,now,target);
     }
     const site=kind==="exploration" || kind==="journey" ? explorationSite(state) : null;
     let explorationPlan,environment;
@@ -723,11 +921,16 @@ export function advanceClock(request) {
       const {area,terrain}=context(target-now);
       environment={area,terrain};
     }
+    const draw=kind==="camp"&&target>now ?
+      await drawCampEncounter(state,now,target,foundryExplorationParty(state.exploration)) : null;
+    if (draw?.entry) target=draw.target;
     const operation={id:request.id,before:now,target,kind,status:"issued",
+      ...(camping ? {camp:camp.id,campProgress:kind==="camp"?camp.progress:camp.prepProgress,
+        campDraw:draw?.draw===true,campEncounter:draw?.entry} : {}),
       ...(journey ? {journey:journey.id,progress:journey.spent,fraction:journey.remainder??0,rate:pace.rate,hustle:pace.hustle} : {}),
       ...(site ? {explorationSite:site,explorationEnvironment:environment} : {}),
       ...(explorationPlan ? {exploration:explorationPlan} : {})};
-    state.remaining=!journey && target<intended ? {target:intended,kind} : null;
+    state.remaining=!journey && !camping && target<intended ? {target:intended,kind} : null;
     state.operation=operation;
     await save(doc,state);
     if (now!==worldTick() || activeCombat() || !clockGM()) {
@@ -745,6 +948,7 @@ export function advanceClock(request) {
       recordJourneyAdvance(state,operation);
       recordExploration(state,operation);
       visitExplorationSite(state,operation);
+      recoverCampTime(state,operation);
       recordExertion(survival,supplyActors,operation);
     } catch (error) {
       operation.status="review";
@@ -764,4 +968,14 @@ for (const hook of ["updateWorldTime","updateUser","ready"]) Hooks.on(hook,()=>{
 
 for (const hook of ["createItem","updateItem","deleteItem"]) Hooks.on(hook,item=>{
   if (item.parent?.type==="character" && game.ready) refreshClock();
+});
+
+Hooks.on("pf2e.restForTheNight",actor=>{
+  if (!clockGM() || actor.type!=="character") return;
+  void serialized(async()=>{
+    if (!clockConfig().mode) return;
+    const doc=await journal({create:true}),state=stateOf(doc);
+    (state.campHistory??={})[actor.id]={restAt:worldTick(),prepAt:worldTick()};
+    await save(doc,state);
+  }).catch(error=>console.warn("Circe could not record the external Foundry rest",error));
 });

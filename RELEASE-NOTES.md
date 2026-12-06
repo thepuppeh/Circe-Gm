@@ -1,11 +1,11 @@
-# Circe GM v10.1.0-dev.25
+# Circe GM v10.1.0-dev.26
 
-I wanted packing for a trip to matter when I felt like playing that way. Now I can turn on supplies in the World Map and see what the party has, how long it should last, and whether we ought to stop before pushing on.
+I wanted stopping for the night to feel like part of the trip. Now I can camp on my own, set a watch rotation, or turn in somewhere we’ve found shelter. If a disturbance wakes the party up, Circe saves how much sleep everyone got so we can carry on afterward.
 
-Circe spends actual Foundry ration uses and water I’ve confirmed is in the party’s waterskins. I can share supplies across the group, buy more at a shop, or spend time on a native Subsist check. She keeps track of shortages between sessions and can pause a trip when we run out. Detailed mode also tracks exertion and Hustle.
+Foundry handles recovery and restores supported daily resources when I confirm preparations. I still pick my prepared spells. I tested a restart partway through the night, supplies coming out of the party’s pack, and a disturbance with a secret watch check.
 
-I checked a two-day journey and restart, buying rations, both Subsist skills, and recovering from a partially applied debit. I still confirm safe water and unusual dietary needs, and handle deprivation damage and its healing restriction in Foundry.
+I still handle unusual sleep requirements, surprise, and tricky condition or recharge rules as GM. A crash mid-recovery or mid-recharge still needs a native test. Circe can get tripped up by questions that combine camp facts, so I use the panel to check them together. That’s on the Phase 4F list.
 
 Grab the Windows ZIP to try it. The standalone Control Panel, full-size roadmap and checksums are in the downloads too.
 
-[Windows setup](INSTALL.txt) · [Supplies and survival guide](docs/SURVIVAL.md) · [Changelog](CHANGELOG.md)
+[Windows setup](INSTALL.txt) · [Rest and Camp guide](docs/REST-CAMP.md) · [Changelog](CHANGELOG.md)
