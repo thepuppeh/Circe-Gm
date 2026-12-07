@@ -552,6 +552,8 @@ function playerReactionControls(combat,ledger) {
   if (!offer) return;
   const line=row();
   if (window.status==="open" && offer.users.includes(game.user.id) && enabled) {
+    line.dataset.circeFocus="reaction";
+    line.tabIndex=-1;
     node("span","Reactive Strike before the NPC’s " + window.action + ".",line);
     const strike=select(line,"Reactive Strike weapon",offer.strikes.map(entry=>[entry.key,entry.label]));
     button(line,"Use Reactive Strike",()=>submitReaction(combat,window,strike.value),!reactionSending);
@@ -647,9 +649,11 @@ function showCombatIntervention(combat,ledger) {
   if (!ticket || !writer()) return;
   const waiting=ledger.operation?.status==="pending" || queued || tacticalBusy;
   const resumeBlocked = ticket.key === "manual-movement" && Boolean(ledger.entries[ledger.turn.id]?.movement);
-  renderIntervention(panel,ticket,(kind,id)=>{
+  const intervention=renderIntervention(panel,ticket,(kind,id)=>{
     void command(kind,ledger.turn.id,{ticket:id});
   },{waiting,resumeBlocked});
+  intervention.tabIndex=-1;
+  intervention.dataset.circeFocus="intervention";
   if (ledger.operation?.status==="pending") {
     node("p","Check the native chat, position, HP or inventory. Acknowledge the interrupted operation below before continuing.",panel);
   }
@@ -1108,9 +1112,11 @@ function render() {
   const canAct = active && mayAct(entry, context.conditions);
   if (writer()) button(panel,"Medicine & Healing",()=>showMedicine(context.token,
     (kind,care)=>combatOperation(id,kind,null,{care})),canAct);
-  if (writer() && context.combatant.actor.spellcasting?.regular?.length)
-    button(panel,"Spellcasting",()=>showSpellcasting(context.token,
+  if (writer() && context.combatant.actor.spellcasting?.regular?.length) {
+    const spells=button(panel,"Spellcasting",()=>showSpellcasting(context.token,
       casting=>combatOperation(id,"spell",null,{casting})).catch(notify),canAct);
+    spells.dataset.circeFocus="spellcasting";
+  }
   const lastSpell=writer() ? mostRecentSpell(context.token) : null;
   if (lastSpell) button(panel,"Review last spell",()=>showSpellResolution(lastSpell).catch(notify));
   const reaction = entry?.reaction ? (mayAct(entry, context.conditions) && !activityRestriction(context.conditions,"reaction") ? "available" : "blocked by condition") : "unavailable";
@@ -1203,12 +1209,50 @@ function render() {
   button(overrides, "Set Quickened eligibility", () => command("quickened", id, { policy: quickened.value }), editable);
 }
 
+export function openCombatActions(focus) {
+  if (!panel) {
+    panel = node("section", "", document.body);
+    panel.className = "circe-combat-actions";
+    panel.setAttribute("aria-label", "Circe Combat Actions");
+  }
+  render();
+  const control=focus && panel.querySelector(`[data-circe-focus="${focus}"]`);
+  if (control) {
+    control.scrollIntoView({block:"nearest"});
+    control.focus();
+  }
+}
+
+export function openSelectedSpellcasting() {
+  if (!writer()) throw Error("The active GM opens Circe Spellcasting.");
+  if (viewedEncounter(game)?.started) return openCombatActions("spellcasting");
+  if (canvas.tokens.controlled.length!==1) throw Error("Select exactly one caster token.");
+  return showSpellcasting(canvas.tokens.controlled[0].document);
+}
+
+export function toggleReactionPause() {
+  return game.user.setFlag(MODULE,"pauseForReaction",game.user.getFlag(MODULE,"pauseForReaction")!==true);
+}
+
+export function combatHubStatus(combat) {
+  if (!combat?.started) return {};
+  const ledger=read(combat), window=ledger?.reactionWindow;
+  const offer=remainingOffers(window)[0];
+  const member=offer && combat.combatants.get(offer.actor);
+  const reaction=window?.status==="open" && window.sequence===ledger.sequence &&
+    offer?.users.includes(game.user.id) && game.user.getFlag(MODULE,"pauseForReaction")===true &&
+    member && reactionUsers(member).some(user=>user.id===game.user.id);
+  if (!writer()) return {reaction:Boolean(reaction)};
+  return {reaction:Boolean(reaction),review:Boolean(ledger?.intervention?.current || ledger?.operation?.status==="pending"),
+    automation:ledger?.tactics ? (tacticalHold || ledger.tactics.paused ? "Paused" : ledger.tactics.mode) : null};
+}
+
 Hooks.on("getSceneControlButtons", controls => {
   const tools = controls.tokens?.tools;
   if (!tools || game.system.id !== "pf2e") return;
   tools.circePlayerReaction = {
     name:"circePlayerReaction",title:"Pause for Reaction",icon:"fa-solid fa-hand",order:98,button:true,
-    onChange:()=>game.user.setFlag(MODULE,"pauseForReaction",game.user.getFlag(MODULE,"pauseForReaction")!==true)
+    onChange:()=>toggleReactionPause()
       .then(()=>ui.notifications.info("Pause for Reaction " + (game.user.getFlag(MODULE,"pauseForReaction") ? "on" : "off")))
       .catch(notify),
   };
@@ -1228,11 +1272,7 @@ Hooks.on("getSceneControlButtons", controls => {
   };
   if (game.user.isActiveGM) tools.circeSpellcasting = {
     name:"circeSpellcasting",title:"Circe Spellcasting",icon:"fa-solid fa-wand-sparkles",order:95,button:true,
-    onChange:()=>{
-      if (viewedEncounter(game)?.started) return notify("Open Spellcasting in Circe Combat Actions during an encounter.");
-      if (canvas.tokens.controlled.length!==1) return notify("Select exactly one caster token.");
-      void showSpellcasting(canvas.tokens.controlled[0].document).catch(notify);
-    },
+    onChange:()=>Promise.resolve().then(openSelectedSpellcasting).catch(notify),
   };
   tools.circeEncounterResolution = {
     name:"circeEncounterResolution",title:"Circe Encounter Resolution",icon:"fa-solid fa-flag",
@@ -1240,14 +1280,7 @@ Hooks.on("getSceneControlButtons", controls => {
   };
   tools.circeCombatActions = {
     name: "circeCombatActions", title: "Circe Combat Actions", icon: "fa-solid fa-hourglass-half",
-    order: 99, button: true, onChange: () => {
-      if (!panel) {
-        panel = node("section", "", document.body);
-        panel.className = "circe-combat-actions";
-        panel.setAttribute("aria-label", "Circe Combat Actions");
-      }
-      render();
-    },
+    order: 99, button: true, onChange: () => openCombatActions(),
   };
 });
 

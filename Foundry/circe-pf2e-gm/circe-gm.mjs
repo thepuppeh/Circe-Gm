@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {clockSnapshot,registerClock} from "./campaign-clock.mjs";
-import "./campaign-clock-ui.mjs";
-import "./world-map.mjs";
-import "./exploration-ui.mjs";
-import "./rest-camp-ui.mjs";
+import {installGameplayHub} from "./gameplay-hub.mjs";
 import { requestGMIntervention } from "./gm-intervention.mjs";
 import { bindEncounterResolution } from "./encounter-resolution-ui.mjs";
 import {executeInventory, inventoryReceipt, inventoryRecovery, inventorySnapshot, inventoryWriteActive, parseInventoryCommand, planInventory} from "./inventory.mjs";
@@ -13,7 +10,7 @@ import {eligibleMerchandise} from "./merchant-stock.mjs";
 import {encounterCandidates, encounterScene, encounterSnapshot, observeEncounter, prepareEncounter, viewedEncounter} from "./combat.mjs";
 
 const MODULE_ID = "circe-pf2e-gm";
-const MODULE_VERSION = "9.28.0";
+const MODULE_VERSION = "9.29.0";
 const LEGACY_MODULE_ID = "circe-pf2e-test";
 const ACTOR_NAME = "Circe Potion Tester";
 const POTION_SLUG = "healing-potion-minor";
@@ -449,6 +446,7 @@ async function runCommand(command) {
         ui.notifications.error(error.message);
     } finally {
         busy = false;
+        Hooks.callAll("circe.hubContext");
     }
 }
 
@@ -1422,6 +1420,27 @@ async function reopenShop() {
     const campaign = game.world.id;
     await openShop(actor,campaign,await requestShop(actor,campaign));
 }
+
+installGameplayHub({
+    gmActor:getActiveActor,
+    openMerchant:async()=> {
+        if (busy) throw Error("Finish the current Circe action before opening the shop.");
+        return reopenShop();
+    },
+    shopContext:actor=>({actor_uuid:actor.uuid,actionActors:snapshotActionActors(actor)}),
+    reviewInventory:async actor=>{
+        if (!game.user.isActiveGM || !actor.isOwner || inventoryWriteActive(actor))
+            throw Error("The active GM can review inventory once the current write finishes.");
+        const url="http://127.0.0.1:38765/tester", campaign=game.world.id;
+        const {open_id:id}=await inventoryBridgeRequest(url,campaign,actor,undefined,"inventory-status");
+        if (id===null) return "No inventory transaction awaits review.";
+        if (typeof id!=="string") throw Error("The inventory ledger is unavailable. Try again after reconnecting.");
+        if (skippedInventoryReviews.has(id)) await reconcileInventoryWrite(url,campaign,actor,id);
+        else await settleInventory(url,campaign,actor);
+        return (await inventoryBridgeRequest(url,campaign,actor,undefined,"inventory-status")).open_id===null
+            ? "Inventory review complete." : "The inventory transaction remains on hold.";
+    },
+});
 
 let encounterRevision = 0;
 for (const event of ["createCombat", "updateCombat", "deleteCombat", "createCombatant", "updateCombatant", "deleteCombatant"]) {

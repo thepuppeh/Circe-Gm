@@ -1,9 +1,9 @@
-# Circe GM v10.1.0-dev.31
+# Circe GM v10.1.0-dev.32
 
-This update is about picking up where Circe left off if Foundry stops halfway through an action. Circe now keeps better track of which steps were sent to Foundry and which ones came back confirmed. If she can’t tell whether a change went through, the GM can take over, resume, or skip it.
+I wanted a quicker way to find Circe’s controls in Foundry. Open **Circe Gameplay Hub** from Token Controls and you’ll find the shop, map, combat, rest, and the other panels in one place. She highlights what’s useful right now, and you can browse campaign memory without adding to chat.
 
-XP awards now run in order for each actor in the GM’s client. Supply days also stay open until Foundry confirms any fatigue changes, so recovery doesn’t charge for rations or water a second time.
+The hub shows the party’s location, time, travel, and combat status when available. It also gives the GM a way back to pending decisions and interrupted inventory work.
 
-In testing, the disposable Foundry server was stopped after a hit landed and before Circe got the receipt. The HP change survived the restart, and retrying the request didn’t deal damage again. Separate tests injected failures in Foundry during spellcasting, XP, loot, travel, supplies, rest, and daily preparations. There are still gaps around crashes during a native write, multi-target spells, and simultaneous XP awards from different GM clients. [Crash-recovery notes](docs/CRASH-RECOVERY.md)
+Native testing covered the panel shortcuts, a confirmed purchase, combat status, the saved reaction toggle, and GM recovery. Player visibility was covered by automated tests. A separate player client and a live reaction through the hub still need a native check. [Gameplay guide](docs/GAMEPLAY.md)
 
-The Windows ZIP is ready to try. The standalone Control Panel, full-size roadmap, and checksums are in the downloads too. Dev.31 is a prerelease. Version 1.0 will open the public beta. [Windows setup](INSTALL.txt) · [Changelog](CHANGELOG.md)
+Dev.32 is a development prerelease. Version 1.0 is where I plan to start public beta. The Windows ZIP, standalone Control Panel, full-size roadmap, and checksums are below. [Windows setup](INSTALL.txt) · [Changelog](CHANGELOG.md)

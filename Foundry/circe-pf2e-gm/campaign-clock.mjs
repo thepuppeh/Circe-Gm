@@ -44,7 +44,8 @@ export function registerClock() {
   game.settings.register(MODULE,"publicExploration",{scope:"world",config:false,type:Object,default:{},
     onChange:()=>Hooks.callAll("circe.exploration")});
   game.settings.register(MODULE,"publicSurvival",{scope:"world",config:false,type:Object,default:{}});
-  game.settings.register(MODULE,"publicCamp",{scope:"world",config:false,type:Object,default:{}});
+  game.settings.register(MODULE,"publicCamp",{scope:"world",config:false,type:Object,default:{},
+    onChange:()=>Hooks.callAll("circe.clock")});
 }
 
 export function travelDefaults() {return game.settings.get(MODULE,"geographyTravelDefaults") ?? {};}

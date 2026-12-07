@@ -52,7 +52,7 @@ RULESET = PF2eFoundryAdapter()
 
 ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
 ADDRESS = ("127.0.0.1", 38765)
-BRIDGE_VERSION = "10.1.0-dev.31"
+BRIDGE_VERSION = "10.1.0-dev.32"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
 LEGACY_VAULT = Path(__file__).resolve().parents[1] / "Circe Obsidian"
@@ -1404,6 +1404,31 @@ def current_shop_window(data):
     return {"shop_window":window}
 
 
+def gameplay_hub_read(data):
+    """Expose only the existing read paths. Hub requests never enter action planning."""
+    campaign = data.get("campaign")
+    if MEMORY is None or not isinstance(campaign, str) or not campaign.strip() or len(campaign) > 120:
+        raise ValueError("Campaign memory is unavailable.")
+    view = data.get("view")
+    if view == "scene" and data.get("gmControl") is True:
+        scene = MEMORY.scenes.snapshot(campaign)
+        if not scene:
+            return {}
+        shop = current_shop_window(data).get("shop_window") if data.get("actor_uuid") else None
+        return {"location": scene["location"], "merchant": bool(shop)}
+    if view == "recap":
+        return {"text": MEMORY.command(campaign, "(recap)")}
+    if view == "people":
+        return {"text": MEMORY.command(campaign, "(known npcs)")}
+    if view == "recall":
+        subject = data.get("subject")
+        if not isinstance(subject, str) or not subject.strip() or len(subject) > 160:
+            raise ValueError("Enter a memory topic of up to 160 characters.")
+        public, _, _ = MEMORY.context(campaign, subject.strip(), source="history")
+        return {"text": render_recollection(public, subject.strip()) or "No matching established memory."}
+    raise ValueError("This gameplay hub view is unavailable.")
+
+
 def independent_followups(steps):
     return [step for step in steps if step["kind"] in READ_ONLY | NARRATIVE and not step.get("after")]
 
@@ -2647,6 +2672,14 @@ class TesterHandler(BaseHTTPRequestHandler):
                 result = {"origin":"fallback","reason":str(error)}
             finally:
                 self.server.profile_lock.release()
+            return self.send_result(result)
+        if data.get("action") == "gameplay-hub":
+            try:
+                result = gameplay_hub_read(data)
+            except ValueError as error:
+                result = {"error": str(error)}
+            except (OSError, sqlite3.Error):
+                result = {"error": "Campaign memory is temporarily unavailable."}
             return self.send_result(result)
         if not RULESET.accepts_payload(data):
             return self.send_error(400)

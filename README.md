@@ -2,7 +2,7 @@
 
 Circe is a local AI gamemaster for Pathfinder 2e. I started her because I wanted a GM that could remember a campaign from one session to the next and run it using the actual game rules. The bigger idea is a world where people and places keep changing even when the party is somewhere else. For now, Circe narrates the game and Foundry VTT handles the mechanics.
 
-[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.31/Circe-GM-v10.1.0-dev.31-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
+[Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.32/Circe-GM-v10.1.0-dev.32-windows-x64.zip) · [Browse releases](https://github.com/thepuppeh/Circe-Gm/releases) · [Installation guide](INSTALL.txt)
 
 ## What Circe does
 
@@ -30,7 +30,13 @@ The Rest and Camp panel supports solo camps, group watches, and interrupted rest
 
 Circe can make portraits and scenery through ComfyUI, with saved versions for artwork you want to keep. The Windows Control Panel starts the bridge, checks services, and keeps test and live profiles separate. Narration, planning, and memory can use different local models.
 
+### Gameplay Hub
+
+Open the hub from Foundry's Token Controls to get to the shop, map, combat, and other panels from one place. It shows what’s happening in the campaign and highlights the controls that fit. You can look up past events without filling chat, and the GM can get back to decisions that need a hand. [Gameplay Hub guide](docs/GAMEPLAY.md)
+
 ## A look at Circe
+
+<img src="docs/screenshots/gameplay-hub.png" width="420" alt="Circe Gameplay Hub in Foundry during a demo journey to Willowford">
 
 ![Circe Control Panel showing its services](docs/screenshots/control-panel.png)
 
@@ -56,7 +62,7 @@ Longer term, I’d like the wilderness to have its own creature populations and 
 
 ![Circe’s twelve-section development roadmap](docs/roadmap.png)
 
-[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.31/Circe-Living-World-Roadmap-dev.31.png)
+[Download the full-size roadmap PNG](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.32/Circe-Living-World-Roadmap-dev.32.png)
 
 If you’d like to try Circe, talk about the project, or see where it goes, [come hang out on Discord](https://discord.gg/JpqAFunSU6).
 

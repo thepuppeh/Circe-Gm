@@ -2,6 +2,14 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## v10.1.0-dev.32 · 2026-12-07
+
+- Bridge `10.1.0-dev.32`, Foundry module `9.29.0`.
+- Added a Foundry Gameplay Hub with shortcuts to the existing combat, spellcasting, inventory, merchant, exploration, journey, supplies, resting, and calendar controls.
+- The hub highlights relevant controls and shows native campaign status, the player's reaction preference, and pending GM recovery. Players can browse public campaign memory without posting to chat.
+- The hub reuses the native PF2e inventory tab and existing GM review controls. World Map journey and supplies status load before the bridge returns map layers.
+- Verified navigation and a confirmed shop purchase on Foundry 14.371 with PF2e 8.7.2. The reaction toggle and its saved preference passed. A live reaction and a separate player client still need testing with the hub. [Gameplay guide](docs/GAMEPLAY.md)
+
 ## v10.1.0-dev.31 · 2026-12-06
 
 - Bridge `10.1.0-dev.31`, Foundry module `9.28.0`.

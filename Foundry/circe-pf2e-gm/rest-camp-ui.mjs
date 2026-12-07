@@ -133,8 +133,8 @@ function progressControls(body,info,button) {
   }
 }
 
-function openRest() {
-  panel?.remove();
+export function openRest() {
+  if (panel?.isConnected) return panel.querySelector("button")?.focus({preventScroll:true});
   const holder=node(document.body,"section");
   holder.className="circe-combat-actions";
   holder.setAttribute("aria-label","Circe Rest and Camp");

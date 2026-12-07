@@ -46,8 +46,8 @@ function details(parent,label) {
   return item;
 }
 
-function openClock() {
-  panel?.holder.remove();
+export function openClock() {
+  if (panel?.holder.isConnected) return panel.holder.querySelector("button")?.focus({preventScroll:true});
   const holder=element(document.body,"section");
   holder.className="circe-combat-actions circe-campaign-clock";
   holder.setAttribute("aria-label","Circe Campaign Clock");

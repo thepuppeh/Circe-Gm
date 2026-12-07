@@ -43,9 +43,13 @@ function select(parent,name,options) {
   return item;
 }
 
-function openMap() {
+export function openMap({supplies=false}={}) {
   if (!clockGM()) return;
-  panel?.holder.remove();
+  if (panel?.holder.isConnected) {
+    if (supplies) void panel.showSupplies();
+    else panel.holder.querySelector("[type=search]")?.focus({preventScroll:true});
+    return;
+  }
   const holder=el(document.body,"section",null,{class:"circe-combat-actions circe-world-map","aria-label":"Circe World Map"});
   el(holder,"strong","World Map");
   const close=el(holder,"button","Close");
@@ -60,7 +64,7 @@ function openMap() {
   const actions=el(holder,"div");
   const progress=el(holder,"div");
   const travel=el(holder,"div");
-  let rows=[],selected=null,route=null,state=null,view=[0,0,720,360],pointer=null,moved=false,busy=false;
+  let rows=[],selected=null,route=null,state=null,view=[0,0,720,360],pointer=null,moved=false,busy=false,supplySectionOpen=supplies;
   async function run(callback) {
     if (busy) return;
     busy=true;
@@ -218,6 +222,8 @@ function openMap() {
   async function refresh() {
     if (!holder.isConnected || !clockGM()) return;
     state=await clockState();
+    const previous=progress.querySelector("details");
+    if (previous) supplySectionOpen=previous.open;
     progress.replaceChildren();
     const j=state.journey,p=travelState(j);
     if (state.geographicPosition) {
@@ -242,12 +248,15 @@ function openMap() {
       await operation();
       await refresh();
     }),route?.seconds);
+    if (supplySectionOpen) progress.querySelector("details").open=true;
     draw();
   }
-  async function load() {
+  async function load(focusSupplies=false) {
+    await refresh();
+    if (focusSupplies) await showSupplies();
     rows=(await geo("features",{all:true})).features;
     filter();
-    await refresh();
+    draw();
   }
   function filter() {
     const term=query.value.trim().toLowerCase();
@@ -286,13 +295,25 @@ function openMap() {
     pointer=[event.clientX,event.clientY];draw();
   };
   svg.onpointerup=()=>{pointer=null;};
-  panel={holder,refresh};
-  void run(load);
+  async function showSupplies() {
+    try {
+      supplySectionOpen=true;
+      if (!state) await refresh();
+      const section=progress.querySelector("details");
+      if (section) {
+        section.open=true;
+        section.querySelector("summary")?.focus();
+        section.scrollIntoView({block:"nearest"});
+      }
+    } catch (error) {status.textContent=error.message;}
+  }
+  panel={holder,refresh,showSupplies};
+  void run(()=>load(supplies));
 }
 
 Hooks.on("circe.clock",()=>void panel?.refresh().catch(error=>console.warn("Circe World Map",error)));
 Hooks.on("getSceneControlButtons",controls=>{
   if (!controls.tokens?.tools || !clockGM()) return;
   controls.tokens.tools.circeWorldMap={name:"circeWorldMap",title:"Circe World Map",icon:"fa-solid fa-map",
-    order:103,button:true,onChange:openMap};
+    order:103,button:true,onChange:()=>openMap()};
 });

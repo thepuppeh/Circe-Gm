@@ -48,10 +48,16 @@ export function renderIntervention(parent, ticket, onDecision, {waiting=false,re
 
 const clientTickets=new Map();
 
+export function clientInterventions() {
+  if (!game.user?.isActiveGM) return [];
+  return [...clientTickets.values()].map(({intent,holder})=>({intent,focus:()=>holder.focus()}));
+}
+
 export function requestGMIntervention({key,category,intent,reason}) {
-  if (clientTickets.has(key)) return clientTickets.get(key);
+  if (clientTickets.has(key)) return clientTickets.get(key).result;
   const holder=document.createElement("section");
   holder.className="circe-combat-actions";
+  holder.tabIndex=-1;
   holder.setAttribute("aria-label","Circe GM intervention");
   document.body.append(holder);
   const id=foundry.utils.randomID();
@@ -67,7 +73,11 @@ export function requestGMIntervention({key,category,intent,reason}) {
       });
     }
     draw();
-  }).finally(()=>clientTickets.delete(key));
-  clientTickets.set(key,result);
+  }).finally(()=>{
+    clientTickets.delete(key);
+    Hooks.callAll("circe.hubRecovery");
+  });
+  clientTickets.set(key,{intent,holder,result});
+  Hooks.callAll("circe.hubRecovery");
   return result;
 }

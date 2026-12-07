@@ -92,8 +92,8 @@ function activityEditor(parent,actor,party,existing,onSave,addButton) {
   addButton(parent,clockGM()?"Set activity":"Request activity",()=>onSave({kind:type.value,...readExtra()}));
 }
 
-function openExploration() {
-  currentPanel?.remove();
+export function openExploration() {
+  if (currentPanel?.isConnected) return currentPanel.querySelector("button")?.focus({preventScroll:true});
   const holder=element(document.body,"section");
   holder.className="circe-combat-actions";
   holder.setAttribute("aria-label","Circe Exploration");

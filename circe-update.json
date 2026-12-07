@@ -91,7 +91,9 @@
       "module.json",
       "reaction-window.mjs",
       "tactical-foundry.mjs",
-      "tactical-npc.mjs"
+      "tactical-npc.mjs",
+      "gameplay-hub.mjs",
+      "gameplay-hub.css"
     ]
   }
 }

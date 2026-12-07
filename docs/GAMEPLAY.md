@@ -2,6 +2,21 @@
 
 Set up the bridge and Foundry first. [Windows setup](../INSTALL.txt) · [Control Panel](../CONTROL-PANEL.md)
 
+## Gameplay Hub
+
+Open **Circe Gameplay Hub** from Foundry's **Token Controls**. It shows the party's location, campaign time, journey, combat round, and active camp when those are available. Highlighted buttons point to the controls that fit the current situation. The other available controls stay in view. Opening a panel tucks the hub away. Click its toolbar button again to return.
+
+- **Inventory** opens the selected or assigned character's native PF2e inventory tab. **Conditions & Effects** uses the same character selection.
+- **Current Shop** opens the verified merchant window for the active GM. It still checks current stock and prices and asks for confirmation before moving items or money.
+- **World Map & Travel**, **Exploration**, **Supplies & Survival**, and **Rest & Camp** open the existing management panels. Supplies jumps to the supplies section of the same World Map.
+- **Combat Actions** uses the viewed encounter. **Spellcasting** opens the selected caster outside combat and goes to the existing Combat Actions controls during combat. **Pause for Reaction** changes your own Foundry preference.
+- **Campaign Memory** shows recent events, known NPCs, and topic recall without adding chat messages. Lookups require the local bridge.
+- **GM Intervention & Recovery** shows unresolved clock and combat work and links to the existing GM decision prompts. The active GM can review an interrupted inventory request without knowing its ID. Review Foundry before resuming an uncertain write.
+
+The older controls are still available. Merchant management, the World Map, and GM recovery stay with the active GM. Player views use shared location and journey information. If the bridge is offline, native panels and the campaign clock remain accessible.
+
+The native check used a disposable GM session on Foundry 14.371 with PF2e 8.7.2. The check covered the native Inventory tab, a confirmed purchase, travel and camp shortcuts, combat start and end, the saved reaction toggle, public memory lookups, and GM recovery from a saved clock interruption. Player visibility has regression coverage. A separate player client, a live reaction from the hub, and other Foundry versions still need native checks.
+
 ## Combat and initiative
 
 Use **Prepare or join encounter with selected tokens** in Foundry Token Controls. Circe can also offer setup to the active GM when it recognizes a narrated clash and can match the participants. Roll initiative and advance turns through the native PF2e tracker. `(combat status)` reads the current tracker state. See the [combat smoke test](COMBAT-SMOKE-TEST.md) for setup, alternate initiative skills, permissions, and restart checks.
