@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { bridgeEndpoint } from "./bridge-endpoint.mjs";
 const pending = new Map();
 const checked = new Set();
 
@@ -31,7 +32,7 @@ export async function prepareCreatureTactics(actor, {refresh=false}={}) {
     const source = original?.documentName === "Actor" ? original : actor;
     const html = source.system.details?.publicNotes;
     const text = typeof html === "string" ? new DOMParser().parseFromString(html,"text/html").body.textContent.trim() : "";
-    const response = await fetch("http://127.0.0.1:38765/tester",{
+    const response = await fetch(bridgeEndpoint,{
       method:"POST",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(145000),
       body:JSON.stringify({action:"creature-tactics",gmControl:true,campaign:game.world.id,
         identity:id,name:source.name,source:{reference:source.uuid,text:text.slice(0,2500)},

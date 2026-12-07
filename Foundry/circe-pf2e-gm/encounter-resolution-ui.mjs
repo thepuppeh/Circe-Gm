@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { bridgeEndpoint } from "./bridge-endpoint.mjs";
 import { viewedEncounter } from "./combat.mjs";
 import { canLootParticipant, cannotFight, combatantHealth, encounterParticipants, encounterXP, settleEncounterXP,
   outcomeIssue, outcomes, resolutionFlag, resolutionState } from "./encounter-resolution.mjs";
 import { changeIntervention, renderIntervention, requestGMIntervention } from "./gm-intervention.mjs";
 
 const scope = "circe-pf2e-gm";
-const endpoint = "http://127.0.0.1:38765/tester";
+const endpoint = bridgeEndpoint;
 const isGM = () => game.user?.isActiveGM === true;
 let panel, busy = false, dockNotice = "", archive = [], archiveScene = "";
 let nativeLoot, readActions, mechanicsBusy;

@@ -21,6 +21,7 @@ from exploration import public_exploration, recall_discoveries, sync_discoveries
 from survival import public_survival, supply_answer
 from rest_camp import public_camp, camp_answer
 from campaign_clock import active_deadlines, clock_reading, duration_suggestion, mirror_schedule
+import campaign_origins
 from campaign_queries import NPC_FIELDS, RecentSubjects, deadline_answer, npc_answer, npc_view, vitality_answer
 from campaign_gameplay import established_attitude
 from lore_library import LoreLibrary, passage_match, terms
@@ -50,8 +51,9 @@ import request_trace
 
 RULESET = PF2eFoundryAdapter()
 
-ORIGINS = {"http://localhost:30000", "http://127.0.0.1:30000"}
-ADDRESS = ("127.0.0.1", 38765)
+FOUNDRY_PORT = int(os.environ.get("CIRCE_FOUNDRY_PORT", "30000"))
+ORIGINS = {f"http://{host}:{FOUNDRY_PORT}" for host in ("localhost", "127.0.0.1")}
+ADDRESS = ("127.0.0.1", int(os.environ.get("CIRCE_BRIDGE_PORT", "38765")))
 BRIDGE_VERSION = "10.1.0-dev.32"
 SETTINGS = Path(__file__).with_name("circe-settings.json")
 PATH_SETTINGS = Path(__file__).with_name("circe-paths.json")
@@ -2672,6 +2674,22 @@ class TesterHandler(BaseHTTPRequestHandler):
                 result = {"origin":"fallback","reason":str(error)}
             finally:
                 self.server.profile_lock.release()
+            return self.send_result(result)
+        if data.get("action") in {"origin-preview", "origin-approve", "origin-status"}:
+            try:
+                campaign = data.get("campaign")
+                if MEMORY is None or data.get("gmControl") is not True:
+                    raise ValueError("Use the active Foundry GM session to set up a campaign.")
+                if not isinstance(campaign,str) or not 1 <= len(campaign.strip()) <= 120:
+                    raise ValueError("A Foundry campaign is required.")
+                if data["action"] == "origin-preview":
+                    result = campaign_origins.preview(data)
+                elif data["action"] == "origin-status":
+                    result = campaign_origins.status(MEMORY, campaign)
+                else:
+                    result = campaign_origins.approve(MEMORY, campaign, data)
+            except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+                result = {"error":str(error)}
             return self.send_result(result)
         if data.get("action") == "gameplay-hub":
             try:

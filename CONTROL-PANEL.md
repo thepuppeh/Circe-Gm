@@ -54,3 +54,20 @@ Before distributing a release, build with a supported Windows Python whose SSL u
 Launch the release executable from a folder outside the checkout, verify both profiles load and that the shortcut opens it, and test Start, Stop, and Restart with an isolated bridge. Profiles, campaigns, model files and installations stay local. An unsigned build may show a Windows reputation warning. Sign the release executable before generating its SHA-256 checksum if you have a code-signing certificate.
 
 The icon assets are included in source. To regenerate them after editing the drawing, install Pillow in the build environment and run `python ControlPanel/make_icon.py` before rebuilding.
+
+
+## Separate New Campaign workspace
+
+A separate local instance can use a different loopback pair. For example, set
+`CIRCE_FOUNDRY_PORT=30001` and `CIRCE_BRIDGE_PORT=38767` in the launcher before
+starting its Control Panel and bridge. Configure the Foundry app to use port
+30001 and set the matching module copy's `bridgeBase` in
+`Foundry/circe-pf2e-gm/bridge-endpoint.mjs` to `http://127.0.0.1:38767`.
+The original defaults are 30000 and 38765. Keep the two Foundry data paths,
+campaign databases, and Obsidian exports separate.
+
+On the first active GM login in a fresh PF2e world, Circe offers the
+New Campaign panel if the bridge is available. If you skip it or start the
+bridge later, open **Circe Gameplay Hub → New Campaign**. After you approve an
+opening, you can import a level 1 character from one of the supported enabled
+starter compendiums. The picker reports which classes have available sheets.

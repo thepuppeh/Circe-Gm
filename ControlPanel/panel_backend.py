@@ -22,7 +22,7 @@ from urllib.request import ProxyHandler, build_opener
 RESOURCES = Path(__file__).resolve().parent
 FROZEN = getattr(sys, "frozen", False)
 ROOT = RESOURCES.parent if not FROZEN else None
-BRIDGE_ADDRESS = ("127.0.0.1",38765)
+BRIDGE_ADDRESS = ("127.0.0.1",int(os.environ.get("CIRCE_BRIDGE_PORT", "38765")))
 BRIDGE = f"http://{BRIDGE_ADDRESS[0]}:{BRIDGE_ADDRESS[1]}/health"
 LOCAL_HTTP = build_opener(ProxyHandler({}))
 HEALTH_ACCESS_LOG = re.compile(r'^\S+ - - \[[^\]]+\] "GET /(?:health|tester) HTTP/\d+(?:\.\d+)?" 2\d\d (?:-|\d+)$')

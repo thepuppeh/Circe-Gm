@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { bridgeEndpoint } from "./bridge-endpoint.mjs";
 import {advanceClock,changeJourney,clockGM,clockState,displayTime,interveneClock,journeyDuration,positionParty,saveTravelDefaults,
   travelDefaults,worldTick} from "./campaign-clock.mjs";
 import {travelState} from "./geographic-journey.mjs";
@@ -9,7 +10,7 @@ const svgNS="http://www.w3.org/2000/svg";
 let panel;
 async function geo(action,data={}) {
   if (!clockGM()) throw Error("The World Map is available to the active GM.");
-  const response=await fetch("http://127.0.0.1:38765/tester",{method:"POST",
+  const response=await fetch(bridgeEndpoint,{method:"POST",
     headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"geography-"+action,
       campaign:game.world.id,gmControl:true,...data}),signal:AbortSignal.timeout(30000)});
   if (!response.ok) throw Error("The geography request failed (HTTP "+response.status+").");

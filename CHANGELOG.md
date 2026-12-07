@@ -2,6 +2,10 @@
 
 Versions identify Circe repository releases. Foundry module and bridge runtime versions can differ from the repository tag.
 
+## Unreleased
+
+- **New Campaign** in the Gameplay Hub offers ten campaign openings with a starting town and region. Random Origin picks from those openings. Choose Custom Opening to set your own town. In a fresh campaign, an approved opening is saved with the starting scene. The optional character picker can import and bind complete level 1 sheets from supported PF2e compendiums.
+
 ## v10.1.0-dev.32 · 2026-12-07
 
 - Bridge `10.1.0-dev.32`, Foundry module `9.29.0`.

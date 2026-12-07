@@ -1,5 +1,7 @@
+import { bridgeEndpoint } from "./bridge-endpoint.mjs";
 import {displayTime,clockState,interveneClock} from "./campaign-clock.mjs";
 import {openClock} from "./campaign-clock-ui.mjs";
+import {installCampaignOriginPrompt,openCampaignOrigins} from "./campaign-origins-ui.mjs";
 import {openExploration} from "./exploration-ui.mjs";
 import {openRest} from "./rest-camp-ui.mjs";
 import {openMap} from "./world-map.mjs";
@@ -69,7 +71,7 @@ function openInventory(actor) {
 async function readMemory(view,fields={},signal=AbortSignal.timeout(6000)) {
   let response;
   try {
-    response=await fetch("http://127.0.0.1:38765/tester",{method:"POST",
+    response=await fetch(bridgeEndpoint,{method:"POST",
       headers:{"Content-Type":"application/json"},signal,
       body:JSON.stringify({action:"gameplay-hub",view,campaign:game.world.id,...fields})});
   } catch (error) {
@@ -83,6 +85,7 @@ async function readMemory(view,fields={},signal=AbortSignal.timeout(6000)) {
 }
 
 export function installGameplayHub({gmActor,openMerchant,shopContext,reviewInventory}) {
+  installCampaignOriginPrompt();
   let hub, opening;
   const hubClass=ApplicationV2=>class GameplayHub extends ApplicationV2 {
     static DEFAULT_OPTIONS={id:"circe-gameplay-hub",classes:["circe-hub"],
@@ -126,6 +129,7 @@ export function installGameplayHub({gmActor,openMerchant,shopContext,reviewInven
       if (gm) tile("supplies","Supplies & Survival","Jump to supplies in the World Map",()=>openMap({supplies:true}));
       tile("rest","Rest & Camp","Open watches, recovery and daily preparations",openRest);
       tile("clock","Campaign Clock","Open the calendar and scheduled events",openClock);
+      if (gm) tile("origins","New Campaign","Preview a starting origin and optional PF2e character",openCampaignOrigins);
       tile("conditions","Conditions & Effects","View native PF2e conditions and timed effects",()=>showConditions(actor()));
       const reaction=this.button(tools,"Pause for Reaction",toggleReactionPause);
       reaction.title="Change your existing reaction prompt preference";

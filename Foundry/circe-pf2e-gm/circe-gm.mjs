@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { bridgeBase, bridgeEndpoint } from "./bridge-endpoint.mjs";
 import {clockSnapshot,registerClock} from "./campaign-clock.mjs";
 import {installGameplayHub} from "./gameplay-hub.mjs";
 import { requestGMIntervention } from "./gm-intervention.mjs";
@@ -108,7 +109,7 @@ Hooks.once("init", () => {
 });
 
 async function requestModelSettings(action, fields = {}) {
-    const response = await fetch("http://127.0.0.1:38765/tester", {
+    const response = await fetch(bridgeEndpoint, {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({action,...fields}), signal:AbortSignal.timeout(30000),
     });
@@ -290,7 +291,7 @@ Hooks.once("ready", () => {
         // Only redeliver confirmed receipts at startup. Uncertain actions are
         // reviewed when the GM next opens the inventory path.
         try {
-            const actor=getActiveActor(), campaign=game.world.id, url="http://127.0.0.1:38765/tester";
+            const actor=getActiveActor(), campaign=game.world.id, url=bridgeEndpoint;
             if (Object.keys(actor.getFlag(MODULE_ID,"inventoryJournal") ?? {}).length)
                 void inventoryBridgeRequest(url,campaign,actor,undefined,"inventory-status").then(({open_id:id})=>{
                     const entry=actor.getFlag(MODULE_ID,"inventoryJournal")?.[id];
@@ -899,7 +900,7 @@ async function sayPlayer(text) {
 function artHTML(path) {
     if (typeof path !== "string") return "";
     let url="";
-    if (/^art\/[a-z0-9_-]+\/[a-z0-9_-]+\.png$/.test(path)) url="http://127.0.0.1:38765/"+path;
+    if (/^art\/[a-z0-9_-]+\/[a-z0-9_-]+\.png$/.test(path)) url=(bridgeBase + "/")+path;
     else if (/^circe-art\/[a-z0-9_-]+\/[a-z0-9_-]+\.png$/.test(path)) url=foundry.utils.getRoute(path);
     if (!url) return "";
     return '<p><img src="'+escapeChat(url)+'" alt="Circe illustration" style="max-width:100%;height:auto;"></p>';
@@ -1113,7 +1114,7 @@ async function applyInventoryCommand(url, campaign, actor, command, traceParent,
 bindEncounterResolution({loot:(source,item,qty,authorized)=>{
     const actor = getActiveActor();
     if (!actor || !authorized(actor)) throw Error("Bind an encounter participant and verify the source is still available.");
-    return runInventoryCommand("http://127.0.0.1:38765/tester",game.world.id,actor,
+    return runInventoryCommand(bridgeEndpoint,game.world.id,actor,
         {kind:"loot",fields:[item,source.id,qty],authorize:()=>{
             if (!authorized(actor)) throw Error("The encounter loot is no longer available.");
         }},undefined,source);
@@ -1282,7 +1283,7 @@ async function provisionMerchant(proposal, campaign) {
             proposal.location ?? profile.context,"Merchants");
         const portrait = typeof proposal.portrait === "string" &&
             /^art\/[a-zA-Z0-9_%./-]+\.png$/.test(proposal.portrait) && !proposal.portrait.split("/").includes("..")
-                ? "http://127.0.0.1:38765/" + proposal.portrait : undefined;
+                ? (bridgeBase + "/") + proposal.portrait : undefined;
         const flags = {merchantIdentity:key,merchantNpc:proposal.name,provisionState:"pending",linkPending:true,
             npcIdentity:{campaign,npc:proposal.npc,category:"merchant"},
             publicProfile:{occupation:String(proposal.publicProfile?.occupation ?? "").slice(0,150),
@@ -1363,7 +1364,7 @@ async function requestShop(actor, campaign, offer) {
     if (game.user.id !== game.users.activeGM?.id || getActiveActor().uuid !== actor.uuid || game.world.id !== campaign) {
         throw new Error("Reopen the shop with the current character and active GM.");
     }
-    const response = await fetch("http://127.0.0.1:38765/tester",{
+    const response = await fetch(bridgeEndpoint,{
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({...testerSnapshot(actor), action:"shop-window", gmControl:true,campaign,
             actor_uuid:actor.uuid, offer, actionActors:snapshotActionActors(actor,offer?.merchant)}),
@@ -1397,7 +1398,7 @@ async function openShop(actor, campaign, offer) {
             };
             await authorize();
             const fields = [id,merchant.id,String(quantity),`${expectedPrice} cp`];
-            const receipt = await runInventoryCommand("http://127.0.0.1:38765/tester",campaign,actor,
+            const receipt = await runInventoryCommand(bridgeEndpoint,campaign,actor,
                 {kind,fields,expectedPrice,authorize});
             return typeof receipt === "string" ? `Foundry confirmed the ${kind === "buy" ? "purchase" : "sale"} for ${formatCurrency(expectedPrice)}.` :
                 "The trade was not confirmed. See the latest Foundry message.";
@@ -1431,7 +1432,7 @@ installGameplayHub({
     reviewInventory:async actor=>{
         if (!game.user.isActiveGM || !actor.isOwner || inventoryWriteActive(actor))
             throw Error("The active GM can review inventory once the current write finishes.");
-        const url="http://127.0.0.1:38765/tester", campaign=game.world.id;
+        const url=bridgeEndpoint, campaign=game.world.id;
         const {open_id:id}=await inventoryBridgeRequest(url,campaign,actor,undefined,"inventory-status");
         if (id===null) return "No inventory transaction awaits review.";
         if (typeof id!=="string") throw Error("The inventory ledger is unavailable. Try again after reconnecting.");
@@ -1521,7 +1522,7 @@ Hooks.on("getSceneControlButtons",controls => {
 
 async function sendToPython(action, text, continuation=null, nativeRP=false) {
     const actor = action === "model-status" ? null : getActiveActor();
-    const url = "http://127.0.0.1:38765/tester";
+    const url = bridgeEndpoint;
     const campaign = game.world?.id;
     const inventory = action === "gm" && !continuation ? parseInventoryCommand(text,{explicitOnly:true}) : null;
     if (inventory) return runInventoryCommand(url,campaign,actor,inventory);
@@ -1832,7 +1833,7 @@ async function drinkCharacterPotion(actor) {
         await say(escapeChat(actor.name + " has no minor healing potion available."), actor);
         return;
     }
-    return runInventoryCommand("http://127.0.0.1:38765/tester",game.world?.id,actor,
+    return runInventoryCommand(bridgeEndpoint,game.world?.id,actor,
         {kind:"use",fields:[potions.length === 1 ? potions[0].id : potions[0].name]});
 }
 

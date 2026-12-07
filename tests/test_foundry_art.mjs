@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { bridgeBase, bridgeEndpoint } from "../Foundry/circe-pf2e-gm/bridge-endpoint.mjs";
 import * as inventory from "../Foundry/circe-pf2e-gm/inventory.mjs";
 import * as currency from "../Foundry/circe-pf2e-gm/currency.mjs";
 import * as stock from "../Foundry/circe-pf2e-gm/merchant-stock.mjs";
@@ -11,7 +12,7 @@ import * as combat from "../Foundry/circe-pf2e-gm/combat.mjs";
 import { requestGMIntervention } from "../Foundry/circe-pf2e-gm/gm-intervention.mjs";
 
 const source = readFileSync(new URL("../Foundry/circe-pf2e-gm/circe-gm.mjs", import.meta.url), "utf8")
-    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock|combat|gm-intervention|encounter-resolution-ui|campaign-clock|gameplay-hub)\.mjs";\r?\n/gm, "")
+    .replace(/^import .*from "\.\/(?:inventory|currency|merchant-window|merchant-stock|combat|gm-intervention|encounter-resolution-ui|campaign-clock|gameplay-hub|bridge-endpoint)\.mjs";\r?\n/gm, "")
     .replace(/^import "\.\/(?:campaign-clock-ui|world-map|exploration-ui|rest-camp-ui)\.mjs";\r?\n/gm, "");
 const actor = {getFlag: () => [], setFlag: async () => {}};
 
@@ -21,7 +22,7 @@ function fixture(enabled=true, saved=new Map()) {
     const settings = new Map();
     let ready;
     const context = vm.createContext({
-        ...inventory, ...currency, ...stock, ...shop, ...combat, requestGMIntervention, bindEncounterResolution:()=>{}, registerClock:()=>{}, clockSnapshot:()=>undefined, installGameplayHub:()=>{},
+        bridgeBase, bridgeEndpoint, ...inventory, ...currency, ...stock, ...shop, ...combat, requestGMIntervention, bindEncounterResolution:()=>{}, registerClock:()=>{}, clockSnapshot:()=>undefined, installGameplayHub:()=>{},
         game: {world: {id:"test"}, user: {id:"gm"}, users: {activeGM:{id:"gm"}},
             settings: {get: (_module, key) => key === "automaticArtwork" ? enabled :
                 saved.get(key) ?? settings.get(key)?.default,

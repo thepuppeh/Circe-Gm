@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { bridgeEndpoint } from "./bridge-endpoint.mjs";
 import {activityLimits,advanceTarget,calendarDefinition,checkedDuration,clockLabel,DAY,dateAt,dateSeconds,dueEvents,publicEvents,recoverAdvance,TREAT_WOUNDS_MINUTES}
   from "./campaign-calendar.mjs";
 import {makeJourney,publicJourneyDeparture,recordJourneyAdvance,travelState} from "./geographic-journey.mjs";
@@ -17,7 +18,7 @@ import {campPublic,campWatcher,planCamp,preparationEligibility,recordCampTime,re
 import {bindCampMembers,prepareCampActor,recoverCampActor,restCandidates,rollCampWatch} from "./rest-foundry.mjs";
 
 const MODULE="circe-pf2e-gm";
-const endpoint="http://127.0.0.1:38765/tester";
+const endpoint=bridgeEndpoint;
 const empty=()=>({events:[],operation:null,receipts:{},intervention:null,remaining:null});
 let queue=Promise.resolve();
 let scheduled=false;
