@@ -8,6 +8,8 @@ Circe is a local AI gamemaster for Pathfinder 2e. I started her because I wanted
 
 [Download the Windows ZIP](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.32/Circe-GM-v10.1.0-dev.32-windows-x64.zip) · [Control Panel EXE](https://github.com/thepuppeh/Circe-Gm/releases/download/v10.1.0-dev.32/Circe-Control-Panel.exe) · [Installation guide](INSTALL.txt)
 
+[Player guide](PLAYER-GUIDE.md) · [Command reference](COMMANDS.md)
+
 The ZIP includes the Control Panel. Bring your own copy of Foundry VTT with PF2e, local Ollama models, and any rulebook PDFs you want Circe to look up. Ollama runs the AI on your machine, so there’s no cloud AI subscription to set up.
 
 If you give her a go, I’d love to hear what worked and where she got stuck. [Report a bug](https://github.com/thepuppeh/Circe-Gm/issues) or [come chat on Discord](https://discord.gg/JpqAFunSU6).

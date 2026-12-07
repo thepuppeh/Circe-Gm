@@ -41,7 +41,7 @@ The existing `v9.5.0` and `v10.0.0` tags are lightweight historical tags. Preser
    git show vX.Y.Z
    ```
 
-5. Build any distribution files from the tagged revision. Check their contents for local data, credentials, and deployment scripts. Include setup instructions, compatibility notes, and rollback instructions. Review redistribution rights before any public release. Publish the release and its tag only when publication is approved.
+5. Build any distribution files from the tagged revision. Check their contents for local data, credentials, and deployment scripts. Include setup instructions, compatibility notes, and rollback instructions. Verify that the public Windows ZIP contains PLAYER-GUIDE.md and COMMANDS.md at its root. Review redistribution rights before any public release. Publish the release and its tag only when publication is approved.
 
 ## Compatibility and rollback
 
